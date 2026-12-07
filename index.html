@@ -4478,11 +4478,9 @@ async function connect() {
       const timeout = /^timeout/.test(e.message);
       disconnect();
       sayK(timeout ? "noreply" : "error", timeout ? "" : e.message + " [build 4] " +
-        String(e.stack || "").split("
-").slice(0, 5).map((x) => x.replace(/https?:\/\/[^:]*/, "").trim()).join(" < "));
+        String(e.stack || "").split("\n").slice(0, 5).map((x) => x.replace(/https?:\/\/[^:]*/, "").trim()).join(" < "));
     } else if (!dev) sayK("error", ((e && e.message) || String(e)) + " [build 4] " +
-      String((e && e.stack) || "").split("
-").slice(0, 5).map((x) => x.replace(/https?:\/\/[^:]*/, "").trim()).join(" < "));
+      String((e && e.stack) || "").split("\n").slice(0, 5).map((x) => x.replace(/https?:\/\/[^:]*/, "").trim()).join(" < "));
   } finally {
     connecting = false;
     $("connect").disabled = false;
