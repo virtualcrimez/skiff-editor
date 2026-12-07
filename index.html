@@ -4139,7 +4139,7 @@ function apcAttach() {
   if (p && !apc.input) {
     [apc.input, apc.output] = p;
     apc.input.onmidimessage = (e) => apcPress(e.data);
-    if (apc.input.open) apc.input.open().catch(() => {});
+    portOpen(apc.input);
     apc.page = 0;
     apc.shown.clear();
     apcShow();
@@ -4384,6 +4384,14 @@ const pById = (label, def) => { const i = dev.pdesc.findIndex((d, k) => d && k <
 const pPan = () => pById("PAN", 39), pMute = () => pById("MUTE", 40), pRev = () => pById("REVERB", 36);
 
 /* -------------------------------------------------------------- MIDI --- */
+/* ((seq build) a phone's Web MIDI browser app: its requestMIDIAccess or a port's open() may never answer, or not be a
+   promise at all; neither may leave the page at "Connecting". within(): a promise or its time's end; the status line
+   says which step it is at, and any error) */
+const within = (p, ms, what) => Promise.race([Promise.resolve(p), new Promise((_, no) => setTimeout(() => no(new Error(what)), ms))]);
+async function portOpen(port) {
+  try { const r = port && port.open && port.open(); if (r && r.then) await within(r, 1500, "open"); } catch (e) { /* as it is */ }
+}
+const midiBytes = (d) => (d instanceof Uint8Array ? d : Uint8Array.from(d || []));
 let connecting = false;
 async function connect() {
   if (connecting || dev) return;
@@ -4397,14 +4405,24 @@ async function connect() {
     if (!access) {
       if (MOCK) { mock = makeMockDevice({ legacy: QS.get("legacy") === "1" }); access = mock.access; }
       else {
-        try { access = await navigator.requestMIDIAccess({ sysex: true }); }
-        catch (e) { sayK("denied"); return; }
+        sayK("connecting", " (1/3: asking the browser for MIDI + SysEx)");
+        try { access = await within(navigator.requestMIDIAccess({ sysex: true }), 20000, "slow"); }
+        catch (e) {
+          if (e && e.message === "slow") { sayK("error", "the browser did not answer the MIDI + SysEx request: allow SysEx for this page in the browser app, then reload"); return; }
+          sayK("denied"); return;
+        }
       }
       access.onstatechange = onState;
       apcAttach();
     }
     const pairs = portPairs(access);
     let input = null, output = null, link = null;
+    if (!pairs.length) {
+      const nm = (m) => [...m.values()].map((x) => x.name || "?").join(", ") || "none";
+      sayK("nodevice", ` (inputs: ${nm(access.inputs)}; outputs: ${nm(access.outputs)})`);
+      return;
+    }
+    sayK("connecting", " (2/3: opening " + pairs[0][0].name + ")");
     for (const [i, o] of pairs) {                   /* ((2.0.1, #50) one pair: as before (load asks INFO); more: the
                                                      * first that answers INFO, as the installer's handshake) */
       const l = new Link((d) => { scrSent(d); o.send(d); }, {   /* ((Skiff Studio) the Screen tab's copy runs them too) */
@@ -4415,8 +4433,9 @@ async function connect() {
         onGap: () => { rewatch = true; },
         onCast: (a) => scrRecord(a),
       });
-      i.onmidimessage = (e) => l.receive(e.data);
-      if (i.open) await i.open().catch(() => {});
+      i.onmidimessage = (e) => l.receive(midiBytes(e.data));
+      await portOpen(i);
+      await portOpen(o);
       if (pairs.length === 1 || await l.request(req.info(), { timeout: 500, retries: 2, quiet: true }).then(() => true, () => false)) {
         [input, output, link] = [i, o, l];
         break;
@@ -4429,6 +4448,7 @@ async function connect() {
       keys: null, watch: false, bank: null };
     connectedDevice = dev;
     setLabel($("connect"), t("disconnect"));
+    sayK("connecting", " (3/3: waiting for the FM-1 to answer)");
     await load(connectedDevice);
     pnlBuild();                                    /* ((2.7) the Screen tab: an SMK-37 has no panel drawing) */
   } catch (e) {
@@ -4437,7 +4457,7 @@ async function connect() {
       const timeout = /^timeout/.test(e.message);
       disconnect();
       sayK(timeout ? "noreply" : "error", timeout ? "" : e.message);
-    }
+    } else if (!dev) sayK("error", (e && e.message) || String(e));
   } finally {
     connecting = false;
     $("connect").disabled = false;
