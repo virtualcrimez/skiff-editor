@@ -1224,9 +1224,30 @@ function replyMatches(cmd, args, a) {
    same name, connected, the name one a unit can have (macOS can give its port a generic name: the installer found the
    unit, the editor looked for "Felucca" only). "Felucca" first; connect() takes the first pair that answers INFO */
 const UNIT_PORT = /fm-1|smk|elite|mke-p37|starry|felucca|composite|sinco|usb-midi/i;
+/* ((seq build) a phone's Web MIDI browser app: its inputs / outputs may not be real Maps (values() an iterator that
+   cannot be spread, a plain object, an array, or the old inputs() function): the ports as an array, whichever */
+function midiPorts(m) {
+  const out = [];
+  try {
+    if (typeof m === "function") m = m();
+    if (!m) return out;
+    if (Array.isArray(m)) return m.slice();
+    if (typeof m.forEach === "function") { m.forEach((v) => out.push(v)); if (out.length) return out; }
+    if (typeof m.values === "function") {
+      const it = m.values();
+      if (it && typeof it[Symbol.iterator] === "function") return [...it];
+      if (it && typeof it.next === "function") { for (let r = it.next(); !r.done; r = it.next()) out.push(r.value); return out; }
+      if (it && typeof it.length === "number") return Array.prototype.slice.call(it);
+    }
+    if (typeof m[Symbol.iterator] === "function") return [...m].map((x) => (Array.isArray(x) ? x[1] : x));
+    if (typeof m.length === "number") return Array.prototype.slice.call(m);
+    for (const k of Object.keys(m)) if (m[k] && typeof m[k] === "object") out.push(m[k]);
+  } catch (e) { console.warn(e); }
+  return out;
+}
 function portPairs(access) {
-  const outs = [...access.outputs.values()], pairs = [];
-  for (const i of access.inputs.values()) {
+  const outs = midiPorts(access.outputs), pairs = [];
+  for (const i of midiPorts(access.inputs)) {
     if (i.state === "disconnected" || !UNIT_PORT.test(i.name || "")) continue;
     const o = outs.find((x) => x.name === i.name && x.state !== "disconnected");
     if (o) pairs.push([i, o]);
@@ -1263,8 +1284,8 @@ function apcNear(s) {
    (APC mini mk2)" and "MIDIOUT2 (APC mini mk2)": it never pairs, whichever Chrome lists first) */
 function apcPorts(access) {
   const free = (p) => p.state !== "disconnected" && APC_PORT.test(p.name || "") && !/notes/i.test(p.name);
-  const outs = [...access.outputs.values()].filter(free);
-  for (const i of access.inputs.values()) {
+  const outs = midiPorts(access.outputs).filter(free);
+  for (const i of midiPorts(access.inputs)) {
     const o = free(i) && outs.find((x) => x.name === i.name);
     if (o) return [i, o];
   }
@@ -4418,14 +4439,14 @@ async function connect() {
     const pairs = portPairs(access);
     let input = null, output = null, link = null;
     if (!pairs.length) {
-      const nm = (m) => [...m.values()].map((x) => x.name || "?").join(", ") || "none";
+      const nm = (m) => midiPorts(m).map((x) => x.name || "?").join(", ") || "none";
       sayK("nodevice", ` (inputs: ${nm(access.inputs)}; outputs: ${nm(access.outputs)})`);
       return;
     }
     sayK("connecting", " (2/3: opening " + pairs[0][0].name + ")");
     for (const [i, o] of pairs) {                   /* ((2.0.1, #50) one pair: as before (load asks INFO); more: the
                                                      * first that answers INFO, as the installer's handshake) */
-      const l = new Link((d) => { scrSent(d); o.send(d); }, {   /* ((Skiff Studio) the Screen tab's copy runs them too) */
+      const l = new Link((d) => { scrSent(d); o.send(Array.from(d)); }, {   /* ((Skiff Studio) the Screen tab's copy runs them too) */
         timeout: 300,
         onUnknown: (f) => console.debug("ignored reply", f),
         onTimeout: () => sayK("noreply"),
