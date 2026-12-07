@@ -467,7 +467,9 @@
         <label><span data-t="sqZoom"></span> <input type="range" id="sqzoom" min="12" max="64" step="1"></label>
         <button id="squndo" data-t="sqUndo"></button>
         <button id="reloadsteps" data-t="reload" data-ic="control_arrow_loop"></button>
-        <button id="clearseq" data-t="clearSeq" data-ic="symbol_trash"></button></p>
+        <button id="clearseq" data-t="clearSeq" data-ic="symbol_trash"></button>
+        <button id="sqmidi" data-t="sqMidi" data-ic="note_eight"></button>
+        <input type="file" id="sqmidifile" accept=".mid,.midi,audio/midi,audio/x-midi" hidden></p>
       <p class="dim" id="sqhelp"></p>
       <div class="sq" id="sq"></div>
       <div class="sq-insp" id="sqinsp"></div>
@@ -3648,7 +3650,7 @@ const TEXT = {
     steps: "ステップ", reload: "再読み込み", clearSeq: "シーケンスを消去",
     sqWhere: "T{t} · エントリー {e} · パターン {p}",
     sqNowhere: "T{t} はまだパターンの上にいません。ここで書いたステップは、リストの最初の空きエントリーに新しいパターンとして保存されます（エントリーを編集するには、ソングタブでダブルクリック）。",
-    sqRoll: "ピアノロール", sqDrum: "ドラム", sqZoom: "ズーム", sqUndo: "元に戻す", sqList: "ステップ一覧（テキスト入力）", sqStep: "ステップ",
+    sqMidi: "MIDI を読み込む", sqRoll: "ピアノロール", sqDrum: "ドラム", sqZoom: "ズーム", sqUndo: "元に戻す", sqList: "ステップ一覧（テキスト入力）", sqStep: "ステップ",
     sqEnd: "パターンの長さ（ドラッグ）", sqFull: "1 ステップに 4 音まで", sqPick: "ノートかステップをクリックすると、ここで編集できます",
     sqHelpRoll: "空いた所をクリックで入力、ドラッグで長さ · ノートをドラッグで移動、右端で長さ · 右クリック／ダブルクリックで削除 · ⌫ 削除 · ↑↓ 移調（Shift: オクターブ）· ←→ 移動 · ⌘Z 元に戻す",
     sqHelpDrum: "クリックでヒット、ドラッグで塗る · 右クリック／Alt+クリックでアクセント · ⌘Z 元に戻す",
@@ -3811,7 +3813,7 @@ const TEXT = {
     steps: "Steps", reload: "Reload", clearSeq: "Clear sequence",
     sqWhere: "T{t} · entry {e} · pattern {p}",
     sqNowhere: "T{t} is on no pattern yet: what you write here is kept as a new pattern in its list's first empty entry (to edit an entry, double-click it on the Song tab first).",
-    sqRoll: "Piano roll", sqDrum: "Drums", sqZoom: "Zoom", sqUndo: "Undo", sqList: "Step list (text entry)", sqStep: "Step",
+    sqMidi: "Import MIDI", sqRoll: "Piano roll", sqDrum: "Drums", sqZoom: "Zoom", sqUndo: "Undo", sqList: "Step list (text entry)", sqStep: "Step",
     sqEnd: "Pattern length (drag)", sqFull: "Up to 4 notes on a step", sqPick: "Click a note or a step to edit it here",
     sqHelpRoll: "Click empty space to draw, drag for length · drag a note to move it, its right edge to resize · right-click or double-click deletes · ⌫ deletes · ↑↓ transpose (Shift: octave) · ←→ move · ⌘Z undo",
     sqHelpDrum: "Click to set a hit, drag to paint · right-click or Alt-click for an accent · ⌘Z undo",
@@ -5765,6 +5767,145 @@ $("clearseq").addEventListener("click", async () => {
     sayK("ready");
   } catch (err) { report(err); } finally { releaseBusy(); }
 });
+
+/* ((seq build) IMPORT MIDI: a MIDI clip (.mid, format 0 or 1) into the selected track's pattern. The clip's notes go onto
+   the step grid: 1/16 steps while it fits the pattern's steps, else 1/8, 1/4, 1/2, 1/1; LENGTH its bars, DIV that grid.
+   A note starts on the nearest step and lasts its steps (at least one); a step holds four notes, the lowest kept; each
+   step's velocity its loudest note's. A DRUM track: the notes are lane hits (the GM map). It replaces the pattern's
+   steps (CHANCE, RATCHET, COND, NUDGE as new); the automation stays) */
+/* SMF-BEGIN */
+function smfNotes(buf) {
+  const d = new DataView(buf), u8 = new Uint8Array(buf);
+  if (d.byteLength < 14 || d.getUint32(0) !== 0x4D546864) throw new Error("Not a MIDI file");
+  const ntr = d.getUint16(10), ppq = d.getUint16(12), notes = [];
+  if (ppq & 0x8000 || !ppq) throw new Error("This MIDI file uses SMPTE time, which is not supported");
+  let o = 8 + d.getUint32(4);
+  for (let tr = 0; tr < ntr && o + 8 <= d.byteLength; tr++) {
+    const id = d.getUint32(o), end = Math.min(o + 8 + d.getUint32(o + 4), d.byteLength);
+    let p = o + 8, tick = 0, run = 0;
+    o = end;
+    if (id !== 0x4D54726B) continue;
+    const on = new Map();
+    const vlq = () => { let v = 0, b; do { b = u8[p++]; v = v * 128 + (b & 127); } while (b & 128 && p < end); return v; };
+    while (p < end) {
+      tick += vlq();
+      let st = u8[p];
+      if (st & 0x80) { p++; if (st < 0xF0) run = st; } else st = run;
+      if (st === 0xFF) { p++; p += vlq(); continue; }
+      if (st === 0xF0 || st === 0xF7) { p += vlq(); continue; }
+      if (st >= 0xF0 || !(st & 0x80)) continue;
+      const hi = st & 0xF0, ch = st & 15, a = u8[p++] & 127, b = hi === 0xC0 || hi === 0xD0 ? 0 : u8[p++] & 127, k = ch * 128 + a;
+      if (hi === 0x90 && b) {
+        if (!on.has(k)) on.set(k, { tick, vel: b });
+      } else if (hi === 0x80 || hi === 0x90) {
+        const x = on.get(k);
+        if (x) { notes.push({ tick: x.tick, dur: Math.max(1, tick - x.tick), pitch: a, vel: x.vel, ch, trk: tr }); on.delete(k); }
+      }
+    }
+    for (const [k, x] of on) notes.push({ tick: x.tick, dur: Math.max(1, tick - x.tick), pitch: k & 127, vel: x.vel, ch: k >> 7, trk: tr });
+  }
+  return { ppq, notes };
+}
+/* the clip's parts: the notes of each track and channel, the busiest first */
+function smfParts(smf) {
+  const m = new Map();
+  for (const n of smf.notes) { const k = n.trk * 16 + n.ch; if (!m.has(k)) m.set(k, []); m.get(k).push(n); }
+  return [...m.entries()].map(([k, notes]) => ({ trk: k >> 4, ch: k & 15, notes })).sort((a, b) => b.notes.length - a.notes.length);
+}
+const SMF_GRID = [[2, 0.25], [1, 0.5], [0, 1], [6, 2], [7, 4]];   /* DIV (NDIV's index), the beats a step: 1/16 1/8 1/4 1/2 1/1 */
+/* notes (smfNotes') -> { div, len, steps, kept, dropped }: nstep steps as STEP_SET takes them. lane: a DRUM track's
+   note -> lane (drumLane), null: notes; ties: the device keeps per-note ties */
+function smfPattern(ppq, notes, nstep, lane, ties) {
+  const blank = () => ({ n: 0, notes: [0, 0, 0, 0], time: 2, flags: 0, vel: 0, hit: 0, acc: 0, chance: 100, ratchet: 1, flam: 0, cond: 0, nudge: 0, ties: 0 });
+  const steps = Array.from({ length: nstep }, blank);
+  if (!notes.length) return { div: 2, len: 16, steps, kept: 0, dropped: 0 };
+  const bar = ppq * 4, t0 = Math.floor(Math.min(...notes.map((n) => n.tick)) / bar) * bar;
+  const endT = Math.max(...notes.map((n) => n.tick + n.dur)) - t0;
+  let g = SMF_GRID.find(([, b]) => Math.ceil((endT - ppq * b / 2) / (ppq * b)) <= nstep) || SMF_GRID[SMF_GRID.length - 1];
+  const st = ppq * g[1], perBar = Math.max(1, Math.round(4 / g[1]));
+  let len = Math.max(1, Math.ceil((endT - st / 2) / st));
+  len = Math.min(nstep, Math.ceil(len / perBar) * perBar);
+  let ns = notes.map((n) => ({ start: Math.round((n.tick - t0) / st), len: Math.max(1, Math.round(n.dur / st)), pitch: n.pitch, vel: n.vel }))
+    .filter((n) => n.start < len).sort((a, b) => a.start - b.start || a.pitch - b.pitch);
+  let dropped = notes.length - ns.length, kept = 0;
+  if (lane) {
+    for (const n of ns) {
+      const l = lane(n.pitch), s = steps[n.start];
+      if (!(l >= 0 && l < 8)) { dropped++; continue; }
+      s.time = 0; s.hit |= 1 << l; s.vel = Math.max(s.vel, n.vel); kept++;
+    }
+    return { div: g[0], len, steps, kept, dropped };
+  }
+  const last = new Map(), out = [];
+  for (const n of ns) {                              /* a pitch once a step; a note ends where its pitch starts again */
+    const pv = last.get(n.pitch);
+    if (pv && pv.start === n.start) { pv.len = Math.max(pv.len, n.len); pv.vel = Math.max(pv.vel, n.vel); dropped++; continue; }
+    if (pv && pv.start + pv.len > n.start) pv.len = n.start - pv.start;
+    n.len = Math.min(n.len, len - n.start);
+    last.set(n.pitch, n); out.push(n);
+  }
+  const live = [];
+  for (let i = 0; i < len; i++) {                    /* four notes a step: the held ones (ties), then the lowest new */
+    const held = ties ? live.filter((n) => n.start < i && n.start + n.len > i) : [];
+    const room = 4 - held.length, start = out.filter((n) => n.start === i);
+    for (const n of start.slice(Math.max(0, room))) { n.gone = 1; dropped++; }
+    for (const n of start.slice(0, Math.max(0, room))) live.push(n);
+  }
+  ns = out.filter((n) => !n.gone);
+  kept = ns.length;
+  for (let i = 0; i < len; i++) {
+    const s = steps[i], start = ns.filter((n) => n.start === i), held = ns.filter((n) => n.start < i && n.start + n.len > i);
+    const before = ns.filter((n) => n.start <= i - 1 && n.start + n.len > i - 1).length;
+    if (!start.length && !held.length) continue;
+    if (!start.length && (!ties || held.length === before)) { s.time = 1; continue; }
+    const ps = (ties ? held : []).concat(start).slice(0, 4);
+    s.time = 0; s.n = ps.length;
+    s.notes = ps.map((n) => n.pitch).concat([0, 0, 0, 0]).slice(0, 4);
+    s.ties = ties ? (1 << Math.min(4, held.length)) - 1 : 0;
+    s.vel = start.length ? Math.max(...start.map((n) => n.vel)) : 96;
+  }
+  return { div: g[0], len, steps, kept, dropped };
+}
+/* SMF-END */
+$("sqmidi").addEventListener("click", () => { if (dev) { $("sqmidifile").value = ""; $("sqmidifile").click(); } });
+$("sqmidifile").addEventListener("change", async (ev) => {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f || !dev) return;
+  let releaseBusy = null;
+  try {
+    const smf = smfNotes(await f.arrayBuffer()), parts = smfParts(smf);
+    if (!parts.length) throw new Error("No notes in this MIDI file");
+    let notes = smf.notes;
+    if (parts.length > 1) {
+      const ask = prompt(`${f.name} has ${parts.length} parts:\n` + parts.map((q, i) => `${i + 1}: track ${q.trk + 1}, channel ${q.ch + 1} (${q.notes.length} notes)`).join("\n") +
+        "\n\nWhich one goes into this track? (a number, or 0 for all of them together)", "1");
+      if (ask == null) return;
+      const k = parseInt(ask, 10);
+      if (k >= 1 && k <= parts.length) notes = parts[k - 1].notes;
+    }
+    const drum = sqDrumDefault() && dev.steps[0] && dev.steps[0].hit != null;
+    const pat = smfPattern(smf.ppq, notes, dev.info.nstep, drum ? drumLane : null, sqTies());
+    if (!confirm(`Import ${pat.kept} notes as ${pat.len} steps of ${NDIV_NAMES[pat.div]}` + (pat.dropped ? ` (${pat.dropped} left out: past the pattern's end or more than four on a step)` : "") +
+      "?\n\nThis replaces the steps of the selected track's pattern.")) return;
+    releaseBusy = beginBusy();
+    await rq(req.set(0, pSlen(), pat.len));
+    await rq(req.set(0, pSlen() + 1, pat.div));
+    for (let i = 0; i < dev.info.nstep; i++) {
+      const x = pat.steps[i];
+      if (i % 8 === 0) sayK("applying", `steps ${i}/${dev.info.nstep}`);
+      dev.steps[i] = parse[CMD.STEP_SET](await rq(req.stepSet(i, { n: x.n, notes: x.notes, time: x.time, flags: 0, vel: x.vel,
+        ...(dev.info.chance ? { hit: x.hit, acc: 0, chance: 100 } : {}),
+        ...(dev.info.chance && dev.info.ratchet ? { ratchet: 1 } : {}),
+        ...(dev.info.chance && dev.info.ratchet && dev.info.stepx ? { flam: 0, cond: 0, nudge: 0, ...(sqTies() ? { ties: x.ties } : {}) } : {}) })));
+    }
+    dev.dump = await getDump();
+    sq.undo = [];
+    $("steptables").dataset.len = "";
+    refreshAll();
+    sayK("ready");
+  } catch (err) { report(err); } finally { if (releaseBusy) releaseBusy(); }
+});
+const NDIV_NAMES = ["1/4", "1/8", "1/16", "1/32", "8T", "16T", "1/2", "1/1", "2BAR", "4BAR"];
 
 /* ---------------------------------------------------------- samples --- */
 const smpDraft = [0, 1, 2].map(() => ({ name: "", files: [], asKit: false, kit: LANES.map(() => null) }));   /* ((#35) kit: a lane's file or null) */
