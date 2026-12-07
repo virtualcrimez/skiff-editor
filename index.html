@@ -98,6 +98,7 @@
   .lists sub { font-size: 70%; }
   .pool { display: grid; grid-template-columns: repeat(8, 2.8em); gap: 3px; }
   .seg button.kept { font-weight: 700; }
+  .seg button.next { outline: 1px dashed var(--fg); outline-offset: -3px; }   /* (the Sequencer tab's pattern bar: staged) */
   table { border-collapse: collapse; }
   th { font-weight: 400; color: var(--dim); text-align: left; padding: 0 6px 2px 0; }
   td { padding: 1px 6px 1px 0; }
@@ -412,6 +413,7 @@
       <button role="tab" data-tab="settings" data-t="tabSettings" data-ic="symbol_cog"></button>
     </nav>
     <div class="trackbar" id="trackbar" hidden><span class="dim" data-t="track"></span><span class="seg" id="trackbtns" role="group"></span></div>
+    <div class="trackbar" id="patbar" hidden><span class="dim" data-t="sgPattern"></span><span class="seg" id="patbtns" role="group"></span></div>
   </header>
   <p class="hint" id="hint" hidden></p>
 
@@ -3670,7 +3672,7 @@ const TEXT = {
     load: "読込", save: "保存", used: "使用中", empty: "空", unknown: "—",
     steps: "ステップ", reload: "再読み込み", clearSeq: "シーケンスを消去",
     sqWhere: "T{t} · エントリー {e} · パターン {p}",
-    sqNowhere: "T{t} はまだパターンの上にいません。ここで書いたステップは、リストの最初の空きエントリーに新しいパターンとして保存されます（エントリーを編集するには、ソングタブでダブルクリック）。",
+    sqNowhere: "T{t} はまだパターンの上にいません。ここで書いたステップは、リストの最初の空きエントリーに新しいパターンとして保存されます（エントリーを編集するには、上のパターン行でクリック）。",
     sqMidi: "MIDI を読み込む", sqRoll: "ピアノロール", sqDrum: "ドラム", sqZoom: "ズーム", sqUndo: "元に戻す", sqList: "ステップ一覧（テキスト入力）", sqStep: "ステップ",
     sqEnd: "パターンの長さ（ドラッグ）", sqFull: "1 ステップに 4 音まで", sqPick: "ノートかステップをクリックすると、ここで編集できます",
     sqHelpRoll: "空いた所をクリックで入力、ドラッグで長さ · ノートをドラッグで移動、右端で長さ · 右クリック／ダブルクリックで削除 · ⌫ 削除 · ↑↓ 移調（Shift: オクターブ）· ←→ 移動 · ⌘Z 元に戻す",
@@ -3833,7 +3835,7 @@ const TEXT = {
     load: "Load", save: "Save", used: "used", empty: "empty", unknown: "—",
     steps: "Steps", reload: "Reload", clearSeq: "Clear sequence",
     sqWhere: "T{t} · entry {e} · pattern {p}",
-    sqNowhere: "T{t} is on no pattern yet: what you write here is kept as a new pattern in its list's first empty entry (to edit an entry, double-click it on the Song tab first).",
+    sqNowhere: "T{t} is on no pattern yet: what you write here is kept as a new pattern in its list's first empty entry (to edit an entry, click it in the Pattern row above first).",
     sqMidi: "Import MIDI", sqRoll: "Piano roll", sqDrum: "Drums", sqZoom: "Zoom", sqUndo: "Undo", sqList: "Step list (text entry)", sqStep: "Step",
     sqEnd: "Pattern length (drag)", sqFull: "Up to 4 notes on a step", sqPick: "Click a note or a step to edit it here",
     sqHelpRoll: "Click empty space to draw, drag for length · drag a note to move it, its right edge to resize · right-click or double-click deletes · ⌫ deletes · ↑↓ transpose (Shift: octave) · ←→ move · ⌘Z undo",
@@ -4013,6 +4015,7 @@ function renderPanels() {
   $("hint").hidden = !hint;
   if (hint) $("hint").textContent = t(hint);
   $("trackbar").hidden = !(ready && hasTracks() && TRACK_TABS.has(want));
+  renderPatbar();
   /* the FM6 slot names: listed once the tab shows with a device (also when it was already open at connect) */
   if (ready && want === "fm6" && dev.info.fm6 && !fm6List && !fm6Asked) { fm6Asked = true; op(fm6Refresh); }
   renderTransport();
@@ -4069,7 +4072,7 @@ async function readSong(d = dev, pool = true, poll = false) {
   }
   if (d.info.skiff & 16) s.perf = parse[CMD.PERFORM](await rqs(req.perform()));
   if (d.info.skiff & 4 && (pool || !s.pool)) s.pool = parse[CMD.POOL](await rqs(req.pool()));
-  if (d === dev) { renderSong(); apcShow(); }
+  if (d === dev) { renderSong(); apcShow(); renderPatbar(); }
 }
 /* (2.0, INFO 58 01) the device has LIST2 (SONG ONCE, the chains), NEW, COPY+ and the pool's EMPTY, CLEAR UNUSED; a LIST
    request as LIST2 then */
@@ -4634,10 +4637,44 @@ async function sqWhere(d = dev) {
   const r = lreq(0, 0, 0), L = songReply(d, r, await sessionRequest(d, r));
   (d.song = d.song || {}).list = L;
   const k = d.sel ?? 0, x = L.tracks[k];
+  if (d === dev) renderPatbar();
   if (!x) return;
   p.textContent = x.cur < 0 ? t("sqNowhere").replace("{t}", k + 1)
     : t("sqWhere").replace("{t}", k + 1).replace("{e}", ENTS[x.cur]).replace("{p}", x.pat < 0 ? "–" : pat2(x.pat + 1));
   p.hidden = false;
+}
+
+/* (seq build) the Sequencer tab's pattern bar, under the track bar: the selected track's entries A..P (its list, as on the
+   Song tab), the one it is on pressed, a staged one dashed. A click puts the track on that entry, as the Song tab's
+   double-click, and reads its steps, so what is edited or imported goes there; an empty entry gets a new empty pattern
+   first (NEW: while stopped, on a device with it); a REST has no steps to edit */
+function renderPatbar() {
+  const bar = $("patbar"), d = dev, L = d && d.song && d.song.list, k = d ? d.sel ?? 0 : 0, x = L && L.tracks[k];
+  bar.hidden = !(x && d.info && d.info.skiff & 8 && !$("p-sequencer").hidden);
+  if (bar.hidden) return;
+  const playing = transportPlaying(d.transport || {}), two = song2();
+  $("patbtns").replaceChildren(...x.ent.map((en, e) => {
+    const rest = en.pat === PAT_REST, empty = !en.pat;
+    return el("button", { type: "button", "aria-pressed": String(x.cur === e),
+      class: [empty ? "empty" : "", x.next === e ? "next" : ""].filter(Boolean).join(" ") || null,
+      disabled: rest || (empty && (!two || playing)),
+      "aria-label": `${ENTS[e]}: ${rest ? "REST" : empty ? t("sgEmptyEntry") : pat2(en.pat)}`,
+      title: `${ENTS[e]}: ${rest ? "REST" : empty ? t("sgEmptyEntry") : pat2(en.pat)}`,
+      onclick: () => sqGoEntry(k, e, empty) }, rest ? `${ENTS[e]} –` : empty ? ENTS[e] : `${ENTS[e]} ${pat2(en.pat)}`);
+  }));
+}
+function sqGoEntry(k, e, empty) {
+  op(async () => {
+    const d = dev, send = async (r) => songReply(d, r, await sessionRequest(d, r, { timeout: 4000, retries: 0 }));
+    let y = empty ? await send(lreq(7, k, e)) : { rc: 0 };
+    if (!y.rc) y = await send(lreq(3, k, e));
+    await readSong(d, true);
+    if (y.rc) { sayK(SG_RC.list[y.rc] || "sgFailed"); return; }
+    sq.undo = [];
+    $("steptables").dataset.len = "";
+    await loadSteps(d);
+    sayK("ready");
+  });
 }
 
 /* --------------------------------------------------------------- UI --- */
