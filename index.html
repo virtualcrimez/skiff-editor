@@ -109,6 +109,30 @@
   .fm6ops { overflow-x: auto; }
   .fm6ops td, .fm6ops th { padding: 0 2px; }
   input.fm6n { width: 3.2em; }
+  /* ((seq build) the 6-OP FM tab's panel: the algorithm, envelopes to drag, a card an operator) */
+  .fmp { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .fmop { background: var(--bg); border: 2px solid var(--raise); border-radius: 4px; padding: 8px; min-width: 0; }
+  .fmop.car { border-color: var(--trk); }
+  .fmop.pick { outline: 3px solid var(--fg); outline-offset: 1px; }
+  .fmop h3 { margin: 0 0 4px; font-size: 1rem; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .fmop h3 small { color: var(--dim); font-weight: 400; }
+  .fmop summary { cursor: pointer; color: var(--dim); font-size: .85rem; margin-top: 4px; }
+  .fms { display: grid; grid-template-columns: 6.6em 1fr 3.2em; align-items: center; gap: 4px; font-size: .8rem; margin: 2px 0; white-space: nowrap; }
+  .fms output { text-align: right; font-variant-numeric: tabular-nums; }
+  .fms select { grid-column: 2 / 4; }
+  .fmsvg { width: 100%; height: auto; display: block; background: var(--tile); border-radius: 3px; touch-action: none; user-select: none;
+           -webkit-user-select: none; margin-bottom: 4px; }
+  .fmsvg .ln { fill: none; stroke: var(--fg); stroke-width: 2; }
+  .fmsvg .ar { fill: var(--trk); opacity: .28; stroke: none; }
+  .fmsvg .mid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 3; }
+  .fmsvg circle { fill: var(--trk); stroke: var(--fg); stroke-width: 1.5; cursor: grab; }
+  .fmalg rect { fill: var(--raise); stroke: var(--fg); stroke-width: 1.5; cursor: pointer; }
+  .fmalg rect.car { fill: var(--trk); }
+  .fmalg text { font-size: 12px; text-anchor: middle; pointer-events: none; fill: var(--fg); font-weight: 700; }
+  .fmalg text.car { fill: var(--on-trk); }
+  .fmalg line, .fmalg path { stroke: var(--fg); fill: none; stroke-width: 1.5; }
+  .fmalgbar { display: flex; gap: 6px; align-items: center; justify-content: center; margin: 2px 0 6px; }
+  .fmalgbar strong { min-width: 5.5em; text-align: center; }
   #steps tr.off td { color: var(--dim); }
   .stepcols { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 24px; }   /* ((1.3.1) the 16-step tables
                                                     side by side where they fit, else one under another: CSS columns of
@@ -439,7 +463,8 @@
       <h2 data-t="fm6Source" data-ic="symbol_folder"></h2>
       <p class="bar"><label><span data-t="track"></span> <select id="fm6trk"></select></label>
         <button id="fm6read" data-t="fm6ReadBtn"></button> <button id="fm6send" data-t="fm6SendBtn"></button>
-        <label><input type="checkbox" id="fm6live"> <span data-t="fm6Live"></span></label></p>
+        <label><input type="checkbox" id="fm6live" checked> <span data-t="fm6Live"></span></label>
+        <label><input type="checkbox" id="fm6neutral" checked> <span data-t="fm6Neutral"></span></label></p>
       <p class="bar"><button id="fm6import" data-t="fm6Import" data-ic="symbol_upload"></button>
         <input type="file" id="fm6file" accept=".syx,.SYX,.bin,application/octet-stream" hidden>
         <button id="fm6export" data-t="fm6Export" data-ic="symbol_download"></button>
@@ -448,6 +473,10 @@
       <p class="bar"><label><span data-t="fm6Factories"></span> <select id="fm6slot"></select></label>
         <button id="fm6load" data-t="load"></button></p>
       <p class="dim" id="fm6keep" data-t="fm6Keep"></p>
+    </div>
+    <div class="group">
+      <h2 data-t="fm6Panel" data-ic="ui_knob"></h2>
+      <div id="fm6panel"></div>
     </div>
     <div class="group">
       <h2 data-t="fm6Voice" data-ic="ui_knob"></h2>
@@ -3617,7 +3646,7 @@ function setLabel(e, txt) { e.replaceChildren(...(e.dataset.ic ? [icon(e.dataset
 const TEXT = {
   ja: {
     tabFm6: "6-OP FM", fm6Help: "FM6 エンジンの音色（6 オペレーター）をまるごと編集します。本体のノブはこの音色の上にかかるマクロです。SysEx を読み込み、音色を選んで編集し、トラックへ送るとすぐ鳴ります。トラックの音色はひとつで、読み込んだものがそのトラックの音色になります（SLOT は OWN）。",
-    fm6Source: "音色の出し入れ", fm6ReadBtn: "トラックから読む", fm6SendBtn: "トラックへ送る", fm6Live: "編集しながら送る",
+    fm6Panel: "パネル", fm6Neutral: "本体のマクロノブを戻す", fm6NotFm6: "トラック {n} のエンジンは FM6 ではありません（{e}）。本体で FM6 にしてください", fm6Source: "音色の出し入れ", fm6ReadBtn: "トラックから読む", fm6SendBtn: "トラックへ送る", fm6Live: "編集しながら送る",
     fm6Import: "SysEx を読み込む", fm6Export: "SysEx に書き出し",
     fm6Init: "初期音色", fm6Voice: "ボイス", fm6Ops: "オペレーター", fm6Carriers: "キャリア", fm6Feedback: "フィードバック",
     fm6PitchEg: "ピッチ EG", fm6Freq: "周波数",
@@ -3780,7 +3809,7 @@ const TEXT = {
   },
   en: {
     tabFm6: "6-OP FM", fm6Help: "Edit the whole patch of the FM6 engine (six operators). The device's knobs are macros on top of it. Import a SysEx file, pick a voice, edit it and send it to a track: it plays at once. A track has one patch: whatever you load becomes it (SLOT shows OWN).",
-    fm6Source: "Patches in and out", fm6ReadBtn: "Read from track", fm6SendBtn: "Send to track", fm6Live: "Send while editing",
+    fm6Panel: "Panel", fm6Neutral: "Reset the FM-1's macro knobs", fm6NotFm6: "Track {n} is on the {e} engine, not FM6: set its engine to FM6 on the FM-1 first", fm6Source: "Patches in and out", fm6ReadBtn: "Read from track", fm6SendBtn: "Send to track", fm6Live: "Send while editing",
     fm6Import: "Import SysEx", fm6Export: "Export SysEx",
     fm6Init: "Init voice", fm6Voice: "Voice", fm6Ops: "Operators", fm6Carriers: "carriers", fm6Feedback: "feedback",
     fm6PitchEg: "Pitch EG", fm6Freq: "Frequency",
@@ -4017,7 +4046,7 @@ function renderPanels() {
   $("trackbar").hidden = !(ready && hasTracks() && TRACK_TABS.has(want));
   renderPatbar();
   /* the FM6 slot names: listed once the tab shows with a device (also when it was already open at connect) */
-  if (ready && want === "fm6" && dev.info.fm6 && !fm6List && !fm6Asked) { fm6Asked = true; op(fm6Refresh); }
+  if (ready && want === "fm6" && dev.info.fm6 && !fm6List && !fm6Asked) { fm6Asked = true; op(async () => { await fm6Refresh(); await fm6Read(); }); }
   renderTransport();
 }
 
@@ -4689,7 +4718,7 @@ function buildUI() {
   renderSamples();
   renderSysinfo();
   fm6List = null;
-  fm6Asked = false;
+  fm6Asked = false; fm6Ready = -1;
   fm6Picked = -1;
   renderFm6();
 }
@@ -7647,14 +7676,25 @@ const FM6_WAVES = ["TRI", "SAW-", "SAW+", "SQR", "SIN", "S&H"];
 const FM6_CURVES = ["-LIN", "-EXP", "+EXP", "+LIN"];
 function fm6Set(i, val) {
   fm6v[i] = Math.max(0, Math.min(FM6.max(i), Math.round(+val || 0)));
-  if ($("fm6live").checked && fm6Ok()) {
-    clearTimeout(fm6Timer);
-    fm6Timer = setTimeout(() => op(() => fm6Send(true)), 150);
-  }
+  fm6LiveSend();
+}
+/* ((seq build) SEND WHILE EDITING: the patch goes to the track as a control moves, one send at a time (about 20 a
+   second at most), the last change always sent */
+let fm6Busy = false, fm6Again = false;
+function fm6LiveSend() {
+  if (!$("fm6live").checked || !fm6Ok()) return;
+  if (fm6Busy) { fm6Again = true; return; }
+  fm6Busy = true;
+  clearTimeout(fm6Timer);
+  fm6Timer = setTimeout(async () => {
+    try { await fm6Send(true); } catch (err) { report(err); }
+    fm6Busy = false;
+    if (fm6Again) { fm6Again = false; fm6LiveSend(); }
+  }, 40);
 }
 function fm6Num(i, title) {
   return el("input", { type: "number", min: 0, max: FM6.max(i), value: fm6v[i], title, class: "fm6n",
-    onchange: (e) => { fm6Set(i, e.target.value); e.target.value = fm6v[i]; renderFm6Ops(); } });
+    onchange: (e) => { fm6Set(i, e.target.value); e.target.value = fm6v[i]; renderFm6Ops(); fm6pRefs(); } });
 }
 function fm6Sel(i, names, title) {
   const s = el("select", { title, onchange: (e) => { fm6Set(i, e.target.value); renderFm6(); } },
@@ -7687,13 +7727,250 @@ function renderFm6Ops() {
     el("td", { class: "dim", text: FM6.freqText(fm6v, n) })));
   $("fm6ops").replaceChildren(el("div", { class: "fm6ops" }, el("table", {}, head, ...rows)), el("p", { class: "dim", text: t("fm6Legend") }));
 }
+/* ((seq build) THE PANEL: the patch as a picture. The algorithm (its operators: a tap shows that one's card), a card an
+   operator: its envelope (the four points drag: up and down the level, left and right the rate), level, frequency,
+   velocity, keyboard scaling; the LFO and the pitch envelope. Every control is one byte of fm6v, as the tables below */
+const SVGNS = "http://www.w3.org/2000/svg";
+const sv = (tag, attrs = {}, ...kids) => {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null && v !== false) e.setAttribute(k, v);
+  for (const k of kids) e.append(k);
+  return e;
+};
+let fm6pList = [];                    /* the panel's parts: each shows fm6v again */
+let fm6pDrag = false, fm6pTab = 0, fm6pPick = 0;
+function fm6pRefs() { for (const f of fm6pList) f(); }
+function fm6pChanged() {              /* a control of the panel moved: its other parts now, the tables once it rests */
+  fm6pRefs();
+  clearTimeout(fm6pTab);
+  fm6pTab = setTimeout(() => {
+    if ($("fm6voice").contains(document.activeElement) || $("fm6ops").contains(document.activeElement)) return;
+    renderFm6Voice(); renderFm6Ops();
+  }, 400);
+}
+/* the algorithm a (0..31) as a graph: {mods: {op: [its modulators]}, car: [carriers], fbTo, fbFrom, pos: {op: [x, y]},
+   w, h}: the carriers the bottom row, a modulator a row above what it modulates (msfa's bus flags, FM6.ALG) */
+function fm6Graph(a) {
+  const f = FM6.ALG[a & 31], bus = { 1: [], 2: [] }, mods = {}, car = [];
+  let fbTo = 0, fbFrom = 0;
+  for (let k = 0; k < 6; k++) {
+    const n = 6 - k, fl = f[k], inb = fl >> 4 & 3, outb = fl & 3;
+    mods[n] = inb ? bus[inb].slice() : [];
+    if (!outb) car.push(n); else if (fl & 4) bus[outb].push(n); else bus[outb] = [n];
+    if (fl & 0x40) fbTo = n;
+    if (fl & 0x80) fbFrom = n;
+  }
+  car.sort((x, y) => x - y);
+  const depth = {}, pos = {}, used = new Set();
+  const dep = (n, d) => { depth[n] = Math.max(depth[n] ?? 0, d); for (const m of mods[n]) dep(m, d + 1); };
+  for (const c of car) dep(c, 0);
+  let col = 0;
+  const place = (n) => {
+    if (pos[n]) return pos[n][0];
+    const ms = mods[n].slice().sort((x, y) => x - y);
+    let x = ms.length ? ms.map(place).reduce((p, q) => p + q, 0) / ms.length : col++;
+    while (used.has(depth[n] + ":" + x)) x = col++;
+    used.add(depth[n] + ":" + x);
+    pos[n] = [x, depth[n]];
+    return x;
+  };
+  for (const c of car) place(c);
+  for (let n = 1; n <= 6; n++) {                   /* a modulator of several: above their middle, when that is free */
+    const tg = [1, 2, 3, 4, 5, 6].filter((c) => mods[c].includes(n));
+    if (tg.length < 2) continue;
+    const x = tg.reduce((p, c) => p + pos[c][0], 0) / tg.length, key = depth[n] + ":" + x;
+    if (!used.has(key)) { used.delete(depth[n] + ":" + pos[n][0]); used.add(key); pos[n][0] = x; }
+  }
+  const xs = Object.values(pos).map((q) => q[0]), ys = Object.values(pos).map((q) => q[1]);
+  return { mods, car, fbTo, fbFrom: fbFrom || fbTo, pos, w: Math.max(...xs) + 1, h: Math.max(...ys) + 1 };
+}
+function fm6AlgSvg(onPick) {
+  const svg = sv("svg", { class: "fmsvg fmalg" });
+  const draw = () => {
+    const g = fm6Graph(fm6v[FM6.VI.ALG]), CW = 44, RH = 36, BW = 30, BH = 22, W = Math.max(6, g.w + 1) * CW, H = g.h * RH + 26;
+    const cx = (n) => (W - g.w * CW) / 2 + g.pos[n][0] * CW + CW / 2, cy = (n) => H - 26 - g.pos[n][1] * RH;
+    const kids = [];
+    for (let n = 1; n <= 6; n++)
+      for (const m of g.mods[n]) kids.push(sv("line", { x1: cx(m), y1: cy(m) + BH / 2, x2: cx(n), y2: cy(n) - BH / 2 }));
+    for (const c of g.car) kids.push(sv("line", { x1: cx(c), y1: cy(c) + BH / 2, x2: cx(c), y2: H - 6 }));
+    if (g.car.length) kids.push(sv("line", { x1: cx(g.car[0]), y1: H - 6, x2: cx(g.car[g.car.length - 1]), y2: H - 6 }));
+    if (g.fbTo) {                                  /* the feedback: out of fbFrom's foot, round its right, into fbTo's head */
+      const x0 = cx(g.fbFrom), y0 = cy(g.fbFrom) + BH / 2, x1 = cx(g.fbTo), y1 = cy(g.fbTo) - BH / 2, xr = Math.max(x0, x1) + BW / 2 + 6;
+      kids.push(sv("path", { d: `M${x0 + 6},${y0}v5H${xr}V${y1 - 6}H${x1 + 6}v6` }));
+    }
+    for (let n = 1; n <= 6; n++) {
+      const c = g.car.includes(n);
+      kids.push(sv("rect", { x: cx(n) - BW / 2, y: cy(n) - BH / 2, width: BW, height: BH, rx: 3, class: c ? "car" : "", "data-op": n }),
+        sv("text", { x: cx(n), y: cy(n) + 4.5, class: c ? "car" : "" }, String(n)));
+    }
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.style.maxHeight = "190px";
+    svg.replaceChildren(...kids);
+  };
+  svg.addEventListener("click", (e) => { const n = e.target.getAttribute && +e.target.getAttribute("data-op"); if (n) onPick(n); });
+  fm6pList.push(draw);
+  draw();
+  return svg;
+}
+/* an envelope to drag: r0, l0 the bytes of its R1 and L1; mid: a line at 50 (the pitch envelope's centre) */
+function fm6EnvSvg(r0, l0, mid) {
+  const W = 300, H = 100, PAD = 10, SEG = 58, SUS = 40, top = PAD, bot = H - PAD;
+  const y = (l) => bot - l / 99 * (bot - top), segw = (r) => SEG * (0.12 + 0.88 * (99 - r) / 99);
+  const line = sv("path", { class: "ln" }), area = sv("path", { class: "ar" });
+  const dots = [0, 1, 2, 3].map((k) => sv("circle", { r: 8, "data-k": k }));
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "fmsvg" },
+    ...(mid ? [sv("line", { class: "mid", x1: 0, y1: y(50), x2: W, y2: y(50) })] : []), area, line, ...dots);
+  const pts = () => {
+    const R = (k) => fm6v[r0 + k], L = (k) => fm6v[l0 + k], p = [[PAD, y(L(3))]];
+    let x = PAD;
+    for (let k = 0; k < 3; k++) { x += segw(R(k)); p.push([x, y(L(k))]); }
+    x += SUS; p.push([x, y(L(2))]);
+    x += segw(R(3)); p.push([x, y(L(3))]);
+    return p;
+  };
+  const draw = () => {
+    const p = pts(), d = "M" + p.map((q) => q[0].toFixed(1) + "," + q[1].toFixed(1)).join("L");
+    line.setAttribute("d", d);
+    area.setAttribute("d", mid ? "" : `${d}L${p[5][0].toFixed(1)},${bot}L${PAD},${bot}Z`);
+    [p[1], p[2], p[3], p[5]].forEach((q, k) => { dots[k].setAttribute("cx", q[0]); dots[k].setAttribute("cy", q[1]); });
+  };
+  let k = -1;
+  const move = (e) => {
+    if (k < 0) return;
+    const rc = svg.getBoundingClientRect(), px = (e.clientX - rc.left) * W / rc.width, py = (e.clientY - rc.top) * H / rc.height;
+    const prev = pts()[k === 3 ? 4 : k][0];
+    fm6v[l0 + k] = Math.max(0, Math.min(99, Math.round((bot - py) / (bot - top) * 99)));
+    fm6v[r0 + k] = Math.max(0, Math.min(99, Math.round(99 - ((px - prev) / SEG - 0.12) / 0.88 * 99)));
+    fm6LiveSend();
+    fm6pChanged();
+    e.preventDefault();
+  };
+  svg.addEventListener("pointerdown", (e) => {
+    const kk = e.target.getAttribute && e.target.getAttribute("data-k");
+    if (kk == null) return;
+    k = +kk; fm6pDrag = true;
+    try { svg.setPointerCapture(e.pointerId); } catch (x) { /* no capture: the moves over the picture still */ }
+    e.preventDefault();
+  });
+  svg.addEventListener("pointermove", move);
+  const end = () => { k = -1; fm6pDrag = false; };
+  svg.addEventListener("pointerup", end);
+  svg.addEventListener("pointercancel", end);
+  fm6pList.push(draw);
+  draw();
+  return svg;
+}
+/* an operator's keyboard level scaling: the level's change across the keys, the break point its middle */
+function fm6KlsSvg(n) {
+  const W = 300, H = 60, mid = H / 2, line = sv("path", { class: "ln" });
+  const bpl = sv("line", { class: "mid", y1: 0, y2: H });
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "fmsvg" }, sv("line", { class: "mid", x1: 0, y1: mid, x2: W, y2: mid }), bpl, line);
+  const draw = () => {
+    const A = (f) => fm6v[FM6.at(n, f)], bp = A("BP"), pts = [];
+    for (let key = 0; key <= 99; key += 3) {
+      const left = key < bp, d = Math.abs(key - bp), c = left ? A("LC") : A("RC"), dep = left ? A("LD") : A("RD");
+      const sh = c === 0 || c === 3 ? Math.min(1, d / 60) : Math.min(1, (2 ** (d / 12) - 1) / 31);
+      pts.push([key / 99 * W, mid - (c >= 2 ? 1 : -1) * dep / 99 * sh * (mid - 5)]);
+    }
+    line.setAttribute("d", "M" + pts.map((q) => q[0].toFixed(1) + "," + q[1].toFixed(1)).join("L"));
+    bpl.setAttribute("x1", bp / 99 * W); bpl.setAttribute("x2", bp / 99 * W);
+  };
+  fm6pList.push(draw);
+  draw();
+  return svg;
+}
+function fm6Slider(i, label, fmt) {
+  const inp = el("input", { type: "range", min: 0, max: FM6.max(i), value: fm6v[i], "aria-label": label }), out = el("output", {});
+  const show = () => { inp.value = fm6v[i]; out.textContent = fmt ? fmt(fm6v[i]) : String(fm6v[i]); };
+  inp.addEventListener("input", () => { fm6Set(i, inp.value); fm6pChanged(); });
+  fm6pList.push(show);
+  show();
+  return el("label", { class: "fms" }, el("span", { text: label }), inp, out);
+}
+function fm6Pick(i, label, names) {
+  const s = el("select", { "aria-label": label }, ...names.map((nm, k) => el("option", { value: k, text: nm })));
+  const show = () => { s.value = String(fm6v[i]); };
+  s.addEventListener("change", () => { fm6Set(i, s.value); fm6pChanged(); });
+  fm6pList.push(show);
+  show();
+  return el("label", { class: "fms" }, el("span", { text: label }), s);
+}
+const FM6_KEYS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const fm6KeyName = (bp) => FM6_KEYS[(bp + 9) % 12] + (Math.floor((bp + 9) / 12) - 1);   /* (break point 0 = A-1, 39 = C3) */
+function fm6OpCard(n) {
+  const A = (f) => FM6.at(n, f), kind = el("small", {}), freq = el("small", {});
+  const card = el("div", { class: "fmop", id: "fmop" + n },
+    el("h3", {}, el("span", {}, "OP " + n + " ", kind), freq),
+    fm6EnvSvg(A("R1"), A("L1"), false),
+    fm6Slider(A("OL"), "LEVEL"),
+    fm6Pick(A("MODE"), "FREQ", ["RATIO", "FIXED (Hz)"]),
+    fm6Slider(A("FC"), "COARSE"),
+    fm6Slider(A("FF"), "FINE"),
+    fm6Slider(A("DET"), "DETUNE", (v) => (v > 7 ? "+" : "") + (v - 7)),
+    fm6Slider(A("KVS"), "VELOCITY"),
+    fm6Slider(A("AMS"), "LFO AMP"),
+    fm6Slider(A("RS"), "RATE SCALE"),
+    el("details", {}, el("summary", { text: "Envelope numbers" }),
+      ...[0, 1, 2, 3].map((k) => fm6Slider(A("R1") + k, "RATE " + (k + 1))),
+      ...[0, 1, 2, 3].map((k) => fm6Slider(A("L1") + k, "LEVEL " + (k + 1)))),
+    el("details", {}, el("summary", { text: "Keyboard scaling" }),
+      fm6KlsSvg(n),
+      fm6Slider(A("BP"), "BREAK PT", fm6KeyName),
+      fm6Slider(A("LD"), "L DEPTH"), fm6Pick(A("LC"), "L CURVE", FM6_CURVES),
+      fm6Slider(A("RD"), "R DEPTH"), fm6Pick(A("RC"), "R CURVE", FM6_CURVES)));
+  const show = () => {
+    const car = FM6.carriers(fm6v[FM6.VI.ALG]).includes(n);
+    card.classList.toggle("car", car);
+    card.classList.toggle("pick", fm6pPick === n);
+    kind.textContent = car ? "CARRIER" : "MODULATOR";
+    freq.textContent = FM6.freqText(fm6v, n);
+  };
+  fm6pList.push(show);
+  show();
+  return card;
+}
+function renderFm6Panel() {
+  const box = $("fm6panel"), V = FM6.VI;
+  if (box.firstChild && (fm6pDrag || box.contains(document.activeElement))) { fm6pRefs(); return; }   /* (a control in use stays) */
+  fm6pList = [];
+  const algName = el("strong", {});
+  const step = (d) => { fm6Set(V.ALG, (fm6v[V.ALG] + d + 32) % 32); fm6pChanged(); };
+  const pick = (n) => {
+    fm6pPick = n;
+    fm6pRefs();
+    const c = $("fmop" + n);
+    if (c && c.scrollIntoView) c.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+  fm6pList.push(() => { algName.textContent = "ALGORITHM " + (fm6v[V.ALG] + 1); });
+  box.replaceChildren(
+    el("div", { class: "fmp" },
+      el("div", { class: "fmop" },
+        el("div", { class: "fmalgbar" }, el("button", { type: "button", "aria-label": "previous algorithm", onclick: () => step(-1) }, "◀"), algName,
+          el("button", { type: "button", "aria-label": "next algorithm", onclick: () => step(1) }, "▶")),
+        fm6AlgSvg(pick),
+        fm6Slider(V.FB, "FEEDBACK"),
+        fm6Slider(V.TRNSP, "TRANSPOSE", (v) => (v > 24 ? "+" : "") + (v - 24)),
+        fm6Pick(V.OKS, "OSC SYNC", ["OFF", "ON"])),
+      el("div", { class: "fmop" }, el("h3", {}, "LFO"),
+        fm6Pick(V.LFW, "WAVE", FM6_WAVES),
+        fm6Slider(V.LFS, "SPEED"), fm6Slider(V.LFD, "DELAY"),
+        fm6Slider(V.LPMD, "PITCH DEPTH"), fm6Slider(V.LPMS, "PITCH SENS"),
+        fm6Slider(V.LAMD, "AMP DEPTH"),
+        fm6Pick(V.LKS, "KEY SYNC", ["OFF", "ON"])),
+      el("div", { class: "fmop" }, el("h3", {}, "PITCH ENVELOPE"),
+        fm6EnvSvg(V.PR1, V.PL1, true),
+        ...[0, 1, 2, 3].map((k) => fm6Slider(V.PR1 + k, "RATE " + (k + 1))),
+        ...[0, 1, 2, 3].map((k) => fm6Slider(V.PL1 + k, "LEVEL " + (k + 1), (v) => (v > 50 ? "+" : "") + (v - 50))))),
+    el("div", { class: "fmp" }, ...[1, 2, 3, 4, 5, 6].map(fm6OpCard)));
+  fm6pRefs();
+}
 function renderFm6Imported() {
   const box = $("fm6imported");
   if (!fm6Imported.length || !fm6Ok()) { box.replaceChildren(); return; }
   box.replaceChildren(el("p", { class: "dim", text: t("fm6Pick") }),
     el("p", { class: "bar" }, ...fm6Imported.map((x, k) => el("button", { text: `${k + 1} ${x.name}`,
       "aria-pressed": k === fm6Picked ? "true" : "false",
-      onclick: () => { fm6v = Uint8Array.from(x.v); fm6Picked = k; renderFm6(); sayK("fm6Picked", ` ${x.name}`); } }))));
+      onclick: () => { fm6v = Uint8Array.from(x.v); fm6Picked = k; renderFm6(); sayK("fm6Picked", ` ${x.name}`); fm6LiveSend(); } }))));
 }
 function renderFm6() {
   if (!fm6Ok()) return;
@@ -7709,24 +7986,49 @@ function renderFm6() {
   renderFm6Voice();
   renderFm6Ops();
   renderFm6Imported();
+  renderFm6Panel();
 }
 async function fm6Refresh(d = dev) {
   fm6Listing = true;
   try { fm6List = parse[CMD.FM6_LIST](await sessionRequest(d, req.fm6List())); } finally { fm6Listing = false; }
   renderFm6();
 }
+/* ((seq build) before a patch goes to a track (once a track and connection, and at every SEND): the track plays FM6,
+   and (RESET THE MACRO KNOBS) its ALGO, FEEDBACK, MOD LVL, RATIO, MOD ENV, VEL MOD, DETUNE are 0: they change the patch
+   as it plays (RATIO moves every modulator's ratio), so a patch from a file sounds wrong while one of them is turned */
+let fm6Ready = -1;
+async function fm6Prep(tr) {
+  const d = dev, pe0 = d.info.pe0;
+  const dump = parse[CMD.TRACK_DUMP](await sessionRequest(d, req.trackDump(tr)), d.info);
+  const en = d.info.engines[dump.engine];
+  if (en !== "FM6") throw new Error(t("fm6NotFm6").replace("{n}", tr + 1).replace("{e}", en || dump.engine));
+  if ($("fm6neutral").checked && pe0) {
+    let turned = false;
+    for (let k = 0; k < 7; k++) {
+      if (!dump.p[pe0 + k]) continue;
+      await sessionRequest(d, req.trackParam(tr, pe0 + k, 0));
+      turned = true;
+    }
+    if (turned && tr === (d.sel ?? 0)) d.dump = await getDump();
+  }
+  fm6Ready = tr;
+}
 async function fm6Send(quiet) {
+  if (!quiet || fm6Ready !== fm6Track()) await fm6Prep(fm6Track());
   const r = parse[CMD.FM6_PUT](await sessionRequest(dev, req.fm6Put(FM6.TARGET.TRACK, fm6Track(), FM6.pack(fm6v))));
   checkRc(r.rc);
   if (!quiet) sayK("fm6Sent", ` ${fm6Track() + 1}`);
 }
-$("fm6read").addEventListener("click", () => op(async () => {
+async function fm6Read() {
   const r = parse[CMD.FM6_GET](await sessionRequest(dev, req.fm6Get(FM6.TARGET.TRACK, fm6Track())));
   checkRc(r.rc);
   fm6v = FM6.unpack(r.packed);
+  fm6Picked = -1;
   renderFm6();
   sayK("fm6Read", ` ${fm6Track() + 1}: ${FM6.name(fm6v)}`);
-}));
+}
+$("fm6read").addEventListener("click", () => op(fm6Read));
+$("fm6trk").addEventListener("change", () => op(fm6Read));   /* ((seq build) the panel shows the track picked) */
 $("fm6send").addEventListener("click", () => op(() => fm6Send(false)));
 $("fm6load").addEventListener("click", () => op(async () => {   /* a factory patch into the editor */
   const i = +$("fm6slot").value;
@@ -7735,9 +8037,10 @@ $("fm6load").addEventListener("click", () => op(async () => {   /* a factory pat
   fm6v = FM6.unpack(r.packed);
   fm6Picked = -1;
   renderFm6();
+  fm6LiveSend();
   sayK("fm6Loaded", ` ${fm6SlotName(i)}: ${FM6.name(fm6v)}`);
 }));
-$("fm6init").addEventListener("click", () => { fm6v = FM6.init(); renderFm6(); });
+$("fm6init").addEventListener("click", () => { fm6v = FM6.init(); renderFm6(); fm6LiveSend(); });
 $("fm6import").addEventListener("click", () => $("fm6file").click());
 $("fm6file").addEventListener("change", async (e) => {
   const f = e.target.files[0];
@@ -7749,6 +8052,7 @@ $("fm6file").addEventListener("change", async (e) => {
   fm6Picked = r.voices.length === 1 ? 0 : -1;
   if (r.voices.length === 1) fm6v = Uint8Array.from(r.voices[0].v);
   renderFm6();
+  if (r.voices.length === 1) fm6LiveSend();
   const notes = [r.badSum && t("fm6BadSum"), r.short && t("fm6Short"), r.skipped && t("fm6Skipped").replace("{x}", r.skipped)].filter(Boolean);
   sayK("imported", `${f.name}: ${r.voices.length}` + (notes.length ? ` (${notes.join(", ")})` : ""));
 });
