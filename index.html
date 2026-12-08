@@ -8001,10 +8001,11 @@ async function fm6Refresh(d = dev) {
    carrier VOICE_FS / 2; the factory patches keep below that), and a patch from a DX7 file has up to six: it clips, and
    sounds distorted. The carriers' levels come down together (a step 0.75 dB, eight steps half) until their sum is two
    full carriers; the balance between them stays. -> the steps taken off */
+const FM6_FIT = 1.5;
 function fm6Trim(v) {
   const car = FM6.carriers(v[FM6.VI.ALG]), sum = car.reduce((a, n) => a + 2 ** ((v[FM6.at(n, "OL")] - 99) / 8), 0);
-  if (sum <= 2) return 0;
-  const d = Math.ceil(8 * Math.log2(sum / 2));
+  if (sum <= FM6_FIT) return 0;                    /* (the factory patches: 1.0 .. 1.85 carriers' worth, 1.4 their middle) */
+  const d = Math.ceil(8 * Math.log2(sum / FM6_FIT));
   for (const n of car) v[FM6.at(n, "OL")] = Math.max(0, v[FM6.at(n, "OL")] - d);
   return d;
 }
