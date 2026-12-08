@@ -5871,8 +5871,8 @@ function smfNotes(buf) {
       tick += vlq();
       let st = u8[p];
       if (st & 0x80) { p++; if (st < 0xF0) run = st; } else st = run;
-      if (st === 0xFF) { p++; p += vlq(); continue; }
-      if (st === 0xF0 || st === 0xF7) { p += vlq(); continue; }
+      if (st === 0xFF) { p++; const n = vlq(); p += n; continue; }   /* (not p += vlq(): that adds to the p before it) */
+      if (st === 0xF0 || st === 0xF7) { const n = vlq(); p += n; continue; }
       if (st >= 0xF0 || !(st & 0x80)) continue;
       const hi = st & 0xF0, ch = st & 15, a = u8[p++] & 127, b = hi === 0xC0 || hi === 0xD0 ? 0 : u8[p++] & 127, k = ch * 128 + a;
       if (hi === 0x90 && b) {
