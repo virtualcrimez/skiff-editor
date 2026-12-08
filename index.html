@@ -464,7 +464,8 @@
       <p class="bar"><label><span data-t="track"></span> <select id="fm6trk"></select></label>
         <button id="fm6read" data-t="fm6ReadBtn"></button> <button id="fm6send" data-t="fm6SendBtn"></button>
         <label><input type="checkbox" id="fm6live" checked> <span data-t="fm6Live"></span></label>
-        <label><input type="checkbox" id="fm6neutral" checked> <span data-t="fm6Neutral"></span></label></p>
+        <label><input type="checkbox" id="fm6neutral" checked> <span data-t="fm6Neutral"></span></label>
+        <label><input type="checkbox" id="fm6trim" checked> <span data-t="fm6Trim"></span></label></p>
       <p class="bar"><button id="fm6import" data-t="fm6Import" data-ic="symbol_upload"></button>
         <input type="file" id="fm6file" accept=".syx,.SYX,.bin,application/octet-stream" hidden>
         <button id="fm6export" data-t="fm6Export" data-ic="symbol_download"></button>
@@ -3646,7 +3647,7 @@ function setLabel(e, txt) { e.replaceChildren(...(e.dataset.ic ? [icon(e.dataset
 const TEXT = {
   ja: {
     tabFm6: "6-OP FM", fm6Help: "FM6 エンジンの音色（6 オペレーター）をまるごと編集します。本体のノブはこの音色の上にかかるマクロです。SysEx を読み込み、音色を選んで編集し、トラックへ送るとすぐ鳴ります。トラックの音色はひとつで、読み込んだものがそのトラックの音色になります（SLOT は OWN）。",
-    fm6Panel: "パネル", fm6Neutral: "本体のマクロノブを戻す", fm6NotFm6: "トラック {n} のエンジンは FM6 ではありません（{e}）。本体で FM6 にしてください", fm6Source: "音色の出し入れ", fm6ReadBtn: "トラックから読む", fm6SendBtn: "トラックへ送る", fm6Live: "編集しながら送る",
+    fm6Panel: "パネル", fm6Trim: "読み込んだ音色のレベルを本体に合わせる", fm6Trimmed: "（キャリアのレベル -{n}）", fm6Neutral: "本体のマクロノブを戻す", fm6NotFm6: "トラック {n} のエンジンは FM6 ではありません（{e}）。本体で FM6 にしてください", fm6Source: "音色の出し入れ", fm6ReadBtn: "トラックから読む", fm6SendBtn: "トラックへ送る", fm6Live: "編集しながら送る",
     fm6Import: "SysEx を読み込む", fm6Export: "SysEx に書き出し",
     fm6Init: "初期音色", fm6Voice: "ボイス", fm6Ops: "オペレーター", fm6Carriers: "キャリア", fm6Feedback: "フィードバック",
     fm6PitchEg: "ピッチ EG", fm6Freq: "周波数",
@@ -3809,7 +3810,7 @@ const TEXT = {
   },
   en: {
     tabFm6: "6-OP FM", fm6Help: "Edit the whole patch of the FM6 engine (six operators). The device's knobs are macros on top of it. Import a SysEx file, pick a voice, edit it and send it to a track: it plays at once. A track has one patch: whatever you load becomes it (SLOT shows OWN).",
-    fm6Panel: "Panel", fm6Neutral: "Reset the FM-1's macro knobs", fm6NotFm6: "Track {n} is on the {e} engine, not FM6: set its engine to FM6 on the FM-1 first", fm6Source: "Patches in and out", fm6ReadBtn: "Read from track", fm6SendBtn: "Send to track", fm6Live: "Send while editing",
+    fm6Panel: "Panel", fm6Trim: "Fit imported patches to the FM-1's level", fm6Trimmed: " (carrier levels -{n} so it does not clip)", fm6Neutral: "Reset the FM-1's macro knobs", fm6NotFm6: "Track {n} is on the {e} engine, not FM6: set its engine to FM6 on the FM-1 first", fm6Source: "Patches in and out", fm6ReadBtn: "Read from track", fm6SendBtn: "Send to track", fm6Live: "Send while editing",
     fm6Import: "Import SysEx", fm6Export: "Export SysEx",
     fm6Init: "Init voice", fm6Voice: "Voice", fm6Ops: "Operators", fm6Carriers: "carriers", fm6Feedback: "feedback",
     fm6PitchEg: "Pitch EG", fm6Freq: "Frequency",
@@ -7970,7 +7971,7 @@ function renderFm6Imported() {
   box.replaceChildren(el("p", { class: "dim", text: t("fm6Pick") }),
     el("p", { class: "bar" }, ...fm6Imported.map((x, k) => el("button", { text: `${k + 1} ${x.name}`,
       "aria-pressed": k === fm6Picked ? "true" : "false",
-      onclick: () => { fm6v = Uint8Array.from(x.v); fm6Picked = k; renderFm6(); sayK("fm6Picked", ` ${x.name}`); fm6LiveSend(); } }))));
+      onclick: () => { fm6v = Uint8Array.from(x.v); fm6Picked = k; const fit = fm6Fit(); renderFm6(); sayK("fm6Picked", ` ${x.name}${fit}`); fm6LiveSend(); } }))));
 }
 function renderFm6() {
   if (!fm6Ok()) return;
@@ -7996,6 +7997,18 @@ async function fm6Refresh(d = dev) {
 /* ((seq build) before a patch goes to a track (once a track and connection, and at every SEND): the track plays FM6,
    and (RESET THE MACRO KNOBS) its ALGO, FEEDBACK, MOD LVL, RATIO, MOD ENV, VEL MOD, DETUNE are 0: they change the patch
    as it plays (RATIO moves every modulator's ratio), so a patch from a file sounds wrong while one of them is turned */
+/* ((seq build) FIT TO THE FM-1'S LEVEL: a voice of the FM-1 is full with two carriers at level 99 (eng_fm6.c: one
+   carrier VOICE_FS / 2; the factory patches keep below that), and a patch from a DX7 file has up to six: it clips, and
+   sounds distorted. The carriers' levels come down together (a step 0.75 dB, eight steps half) until their sum is two
+   full carriers; the balance between them stays. -> the steps taken off */
+function fm6Trim(v) {
+  const car = FM6.carriers(v[FM6.VI.ALG]), sum = car.reduce((a, n) => a + 2 ** ((v[FM6.at(n, "OL")] - 99) / 8), 0);
+  if (sum <= 2) return 0;
+  const d = Math.ceil(8 * Math.log2(sum / 2));
+  for (const n of car) v[FM6.at(n, "OL")] = Math.max(0, v[FM6.at(n, "OL")] - d);
+  return d;
+}
+const fm6Fit = () => { const d = $("fm6trim").checked ? fm6Trim(fm6v) : 0; return d ? t("fm6Trimmed").replace("{n}", d) : ""; };
 let fm6Ready = -1;
 async function fm6Prep(tr) {
   const d = dev, pe0 = d.info.pe0;
@@ -8050,7 +8063,7 @@ $("fm6file").addEventListener("change", async (e) => {
   if (!r.voices.length) { const [k, x] = fm6Why(r); sayK(k, `${x}: ${f.name}`); return; }
   fm6Imported = r.voices;
   fm6Picked = r.voices.length === 1 ? 0 : -1;
-  if (r.voices.length === 1) fm6v = Uint8Array.from(r.voices[0].v);
+  if (r.voices.length === 1) { fm6v = Uint8Array.from(r.voices[0].v); fm6Fit(); }
   renderFm6();
   if (r.voices.length === 1) fm6LiveSend();
   const notes = [r.badSum && t("fm6BadSum"), r.short && t("fm6Short"), r.skipped && t("fm6Skipped").replace("{x}", r.skipped)].filter(Boolean);
