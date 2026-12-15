@@ -3793,7 +3793,7 @@ const TEXT = {
     smpSound: "音", smpLevel: "レベル %", smpRev: "リバーブ %", smpDly: "ディレイ %",
     smpMixHelp: "本体の音: レベル 100 % は読み込んだままの音量。リバーブとディレイはトラックのセンドに足されます。",
     smpMixTooLong: "設定しました。サンプルがスロットいっぱいのため、電源を切るまでの設定です。",
-    builtinSel: "内蔵の音を読み込む…", builtinBreaks: "ブレイク (SLICE)", builtinReady: "読み込みました。差し替えてから書き込んでください: ",
+    builtinSel: "内蔵の音を読み込む…", builtinBreaks: "ブレイク (SLICE)", builtinKits: "ドラムキット (DRUM の KIT)", builtinDrum: "DRUM ファクトリー", builtinReady: "読み込みました。差し替えてから書き込んでください: ",
     builtinOver: "USR{n} の編集中のファイルを置き換えますか？", wavSave: "WAV 保存",
     smpUse: "T{t} で使う ({e})", smpUsed: "設定しました ",
     smpUseAsk: "USR{n} を T{t} の {e} で鳴らしますか？ 今の音色は置き換わります（本体の SAVE 長押しで元に戻せます）。ステップはそのままです。",
@@ -3963,7 +3963,7 @@ const TEXT = {
     smpSound: "Sound", smpLevel: "Level %", smpRev: "Reverb %", smpDly: "Delay %",
     smpMixHelp: "On the device: Level 100 % plays a sound as loaded; Reverb and Delay are added to the track's sends.",
     smpMixTooLong: "Set, but the sample fills the slot: these values last until the power goes off.",
-    builtinSel: "Load a built-in sound…", builtinBreaks: "Breaks (SLICE)", builtinReady: "Loaded. Replace what you like, then upload: ",
+    builtinSel: "Load a built-in sound…", builtinBreaks: "Breaks (SLICE)", builtinKits: "Drum kits (DRUM, KIT knob)", builtinDrum: "DRUM factory presets", builtinReady: "Loaded. Replace what you like, then upload: ",
     builtinOver: "Replace the files you have picked for USR{n}?", wavSave: "Save WAV",
     smpUse: "Use on T{t} ({e})", smpUsed: "Set ",
     smpUseAsk: "Play USR{n} on T{t} with {e}? The track's sound is replaced (hold SAVE on the device to undo). Its steps stay.",
@@ -6345,7 +6345,7 @@ function samplesLeave() {
   previewCtx = null;
 }
 
-/* (seq build) the built-in sounds, as audio to change: SLICE's BREAK and FUNK, and the DRUM and DRUM-X factory kits
+/* (seq build) the built-in sounds, as audio to change: SLICE's BREAK and FUNK, the DRUM engine's KITs (STD 80 10 ..: type KIT), the DRUM and DRUM-X factory kits
  * (synthesized on the unit: rendered dry through the firmware's own voices, scripts/render_kits.c, make_builtin.py).
  * Beside this page in builtin/, read when first asked for. One is loaded into a slot's draft: a part replaced, then
  * uploaded to USR1..3. The firmware's own stay as they are */
@@ -6395,7 +6395,8 @@ function builtinSel(k) {
   const grp = (label, what, f) => el("optgroup", { label }, ...builtin[what].map((x, i) => f(x) ? el("option", { value: `${what}:${i}`, text: x.name }) : null).filter(Boolean));
   const sel = el("select", { class: "builtin", title: t("builtinSel"), disabled: smpBusy || recActive() }, el("option", { value: "", text: t("builtinSel") }),
     grp(t("builtinBreaks"), "breaks", () => true),
-    grp("DRUM", "kits", (x) => x.type === "DRUM"), grp("DRUM-X", "kits", (x) => x.type === "DRUM-X"));
+    grp(t("builtinKits"), "kits", (x) => x.type === "KIT"),
+    grp(t("builtinDrum"), "kits", (x) => x.type === "DRUM"), grp("DRUM-X", "kits", (x) => x.type === "DRUM-X"));
   sel.addEventListener("change", () => { if (sel.value) builtinLoad(k, sel.value); });
   return sel;
 }
