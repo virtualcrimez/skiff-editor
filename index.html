@@ -3755,6 +3755,10 @@ const TEXT = {
     smpSound: "音", smpLevel: "レベル %", smpRev: "リバーブ %", smpDly: "ディレイ %",
     smpMixHelp: "本体の音: レベル 100 % は読み込んだままの音量。リバーブとディレイはトラックのセンドに足されます。",
     smpMixTooLong: "設定しました。サンプルがスロットいっぱいのため、電源を切るまでの設定です。",
+    builtinSel: "内蔵の音を読み込む…", builtinBreaks: "ブレイク (SLICE)", builtinReady: "読み込みました。差し替えてから書き込んでください: ",
+    builtinOver: "USR{n} の編集中のファイルを置き換えますか？", wavSave: "WAV 保存",
+    smpUse: "T{t} で使う ({e})", smpUsed: "設定しました ",
+    smpUseAsk: "USR{n} を T{t} の {e} で鳴らしますか？ 今の音色は置き換わります（本体の SAVE 長押しで元に戻せます）。ステップはそのままです。",
     smpTooBig: "大きすぎます", smpDecodeFail: "読み込めません: ", smpUploading: "書き込み中 USR", smpDone: "書き込みました USR",
     smpFail: "サンプルの書き込みに失敗しました: ", smpErased: "消去しました USR",
     confirmErase: "USR{n} を消去しますか？", confirmUpload: "USR{n} に書き込みますか？ 今の内容は消えます。",
@@ -3918,6 +3922,10 @@ const TEXT = {
     smpSound: "Sound", smpLevel: "Level %", smpRev: "Reverb %", smpDly: "Delay %",
     smpMixHelp: "On the device: Level 100 % plays a sound as loaded; Reverb and Delay are added to the track's sends.",
     smpMixTooLong: "Set, but the sample fills the slot: these values last until the power goes off.",
+    builtinSel: "Load a built-in sound…", builtinBreaks: "Breaks (SLICE)", builtinReady: "Loaded. Replace what you like, then upload: ",
+    builtinOver: "Replace the files you have picked for USR{n}?", wavSave: "Save WAV",
+    smpUse: "Use on T{t} ({e})", smpUsed: "Set ",
+    smpUseAsk: "Play USR{n} on T{t} with {e}? The track's sound is replaced (hold SAVE on the device to undo). Its steps stay.",
     smpTooBig: "too large", smpDecodeFail: "Cannot read: ", smpUploading: "Uploading USR", smpDone: "Uploaded USR",
     smpFail: "Sample upload failed: ", smpErased: "Erased USR",
     confirmErase: "Erase USR{n}?", confirmUpload: "Write to USR{n}? Its current contents will be replaced.",
@@ -6289,6 +6297,96 @@ function samplesLeave() {
   previewCtx = null;
 }
 
+/* (seq build) the built-in sounds, as audio to change: SLICE's BREAK and FUNK, and the DRUM and DRUM-X factory kits
+ * (synthesized on the unit: rendered dry through the firmware's own voices, scripts/render_kits.c, make_builtin.py).
+ * Beside this page in builtin/, read when first asked for. One is loaded into a slot's draft: a part replaced, then
+ * uploaded to USR1..3. The firmware's own stay as they are */
+let builtin = null;                                  /* index.json: {breaks: [{name, file}], kits: [{name, type, file, lanes}]} */
+let builtinAsked = false;
+async function builtinGet(f) {
+  const r = await fetch("builtin/" + f);
+  if (!r.ok) throw new Error(`${f}: ${r.status}`);
+  return r;
+}
+async function builtinIndex() {
+  if (builtinAsked) return;
+  builtinAsked = true;
+  try { builtin = await (await builtinGet("index.json")).json(); renderSamples(); }
+  catch (e) { builtinAsked = false; console.warn("builtin sounds:", e.message); }
+}
+/* a kit's WAV -> the draft's eight rows, their levels to each other kept */
+function builtinRows(x, kit) {
+  return kit.lanes.map(([a, b], i) => {
+    const raw = Float64Array.from(x.slice(a, b));
+    return { fname: `${kit.name} ${LANES[i]}`, raw, a: 0, b: raw.length, s: takeSample(raw, 0, raw.length), root: 60, lvl: 1, builtin: true };
+  });
+}
+async function builtinLoad(k, id) {
+  const d = smpDraft[k], [what, n] = id.split(":"), it = builtin[what][+n];
+  const mine = (what === "kits" ? d.kit : d.files).some((f) => f && !f.builtin);
+  if (mine && !confirm(t("builtinOver").replace("{n}", k + 1))) { renderSamples(); return; }
+  try {
+    const w = parseWav(await (await builtinGet(it.file)).arrayBuffer());
+    if (smpBusy || recActive()) return;
+    const x = resample(w.x, w.sr, SMP.RATE);
+    if (what === "kits") {
+      d.kit = builtinRows(x, it);
+      d.asKit = true;
+    } else {
+      const raw = Float64Array.from(w.sr === SMP.RATE ? w.x : x);
+      d.files = [{ fname: it.name, raw, a: 0, b: raw.length, s: takeSample(raw, 0, raw.length), root: 60, builtin: true }];
+      d.asKit = false;
+    }
+    d.name = it.name.replace(/ (KIT|DRUMS)$/, "").slice(0, 8).trim();
+    sayK("builtinReady", `${it.name} → USR${k + 1}`);
+  } catch (e) { sayK("smpDecodeFail", `${it.name} (${e.message})`); }
+  renderSamples();
+}
+function builtinSel(k) {
+  if (!builtin) return "";
+  const grp = (label, what, f) => el("optgroup", { label }, ...builtin[what].map((x, i) => f(x) ? el("option", { value: `${what}:${i}`, text: x.name }) : null).filter(Boolean));
+  const sel = el("select", { class: "builtin", title: t("builtinSel"), disabled: smpBusy || recActive() }, el("option", { value: "", text: t("builtinSel") }),
+    grp(t("builtinBreaks"), "breaks", () => true),
+    grp("DRUM", "kits", (x) => x.type === "DRUM"), grp("DRUM-X", "kits", (x) => x.type === "DRUM-X"));
+  sel.addEventListener("change", () => { if (sel.value) builtinLoad(k, sel.value); });
+  return sel;
+}
+/* a draft's sound as a WAV file (22050 Hz mono), to change it in another program */
+function wavBytes(s, rate) {
+  const b = new Uint8Array(44 + s.length * 2), v = new DataView(b.buffer);
+  const tx = (o, x) => { for (let i = 0; i < x.length; i++) b[o + i] = x.charCodeAt(i); };
+  tx(0, "RIFF"); v.setUint32(4, 36 + s.length * 2, true); tx(8, "WAVEfmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  tx(36, "data"); v.setUint32(40, s.length * 2, true);
+  for (let i = 0; i < s.length; i++) v.setInt16(44 + i * 2, s[i], true);
+  return b;
+}
+function wavSave(f) {
+  const x = cutFade(f.raw, f.a, f.b), s = Int16Array.from(x, (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767))));   /* (its own level: kits keep their balance) */
+  const a = el("a", { href: URL.createObjectURL(new Blob([wavBytes(s, SMP.RATE)], { type: "audio/wav" })),
+    download: f.fname.replace(/\.[^.]*$/, "").replace(/[^\w -]/g, "").trim().replace(/ +/g, "_") + ".wav" });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+/* the slot played by the selected track: a kit (each sound on one lane's key) by DRUM, KIT USRn; else SLICE, SOURCE USRn */
+const slotIsKit = (u) => !!u.mix && u.mix.keys.length > 0 && u.mix.keys.every(([lo, hi]) => lo === hi && LANE_NOTE.includes(lo));
+async function smpUse(k) {
+  const d = dev, u = d && d.smp && d.smp.slots[k];
+  if (!u || !u.zones || smpBusy || libBusy) return;
+  const en = slotIsKit(u) ? "DRUM" : "SLICE", ei = d.info.engines.indexOf(en), tr = d.sel ?? 0;
+  if (ei < 0) return;
+  const had = en === "SLICE" && d.dump && d.dump.engine === ei;   /* (SLICE already: its other values stay) */
+  if (!had && !confirm(t("smpUseAsk").replace("{n}", k + 1).replace("{t}", tr + 1).replace("{e}", en))) return;
+  await libOp(async (d2, rqf) => {
+    selfLoad(true);
+    if (!had) await rqf(req.set(1, gEng(), ei));       /* (the engine's first preset: a kit's knobs at their middle) */
+    await rqf(req.set(0, d2.info.pe0, (en === "DRUM" ? 12 : 1) + k));
+    await afterSoundChange("ready", d2);
+    sayK("smpUsed", `T${tr + 1}: ${en} USR${k + 1}`);
+  });
+}
+
 /* play the trimmed sample as it will be stored (22050 Hz) */
 let previewSrc = null, previewCtx = null;
 function preview(f) {
@@ -6352,6 +6450,7 @@ function kitPanel(k, d, tooBig, prog) {
     lv.addEventListener("input", () => { f.lvl = lv.value / 100; });
     grid.append(el("b", { text: DX.lanes[i] }), btn, file, lv, el("span", {}, ...(f ? [
       el("button", { ic: "control_play_f", title: t("preview"), onclick: () => preview(f) }),
+      el("button", { ic: "symbol_download", title: t("wavSave"), onclick: () => wavSave(f) }),
       el("button", { ic: "symbol_trash", title: t("remove"), disabled: off, onclick: () => { d.kit[i] = null; renderSamples(); } })] : [])));
   });
   const bytes = draftBytes(d), sec = (b) => (b * 2 / SMP.RATE).toFixed(1);
@@ -6421,6 +6520,7 @@ async function smpMixSet(k, i, w, v) {
 function renderSamples() {
   const box = $("smpslots");                        /* the tab says when there are no slots (renderPanels) */
   if (!dev || !dev.smp) { box.replaceChildren(); return; }
+  builtinIndex();
   const max = SMP.MAX_DATA;
   box.replaceChildren(...dev.smp.slots.map((u, k) => {
     const d = smpDraft[k];
@@ -6443,13 +6543,15 @@ function renderSamples() {
       onclick: () => { d.asKit = !d.asKit; renderSamples(); } }, t("drumKit"));   /* ((#35) the files stay in the draft meanwhile) */
     const blk = el("div", { class: "smp", "data-k": k },
       el("div", { class: "head" }, el("b", { text: `USR${k + 1}` }), el("span", { text: status }), bar,
+        u.zones ? el("button", { ic: "control_play_f", disabled: smpBusy || recActive(), onclick: () => smpUse(k) },
+          t("smpUse").replace("{t}", (dev.sel ?? 0) + 1).replace("{e}", slotIsKit(u) ? "DRUM" : "SLICE")) : "",
         el("button", { ic: "symbol_trash", disabled: smpBusy || !u.zones, onclick: () => smpErase(k) }, t("erase"))),
-      d.asKit ? el("div", { class: "head" }, el("span", { text: t("smpName") }), name, kitTog) :
+      d.asKit ? el("div", { class: "head" }, el("span", { text: t("smpName") }), name, kitTog, builtinSel(k)) :
       el("div", { class: "head" }, el("span", { text: t("smpName") }), name,
         el("button", { ic: "symbol_folder_open", disabled: smpBusy || recActive(), onclick: () => file.click() }, t("chooseFiles")), file,
         el("button", { ic: "symbol_upload", disabled: smpBusy || recActive() || !d.files.length || tooBig || !d.name, onclick: () => smpUpload(k, prog) }, t("upload")),
         d.files.length ? el("button", { text: t("clearList"), disabled: smpBusy || recActive(), onclick: () => { d.files = []; renderSamples(); } }) : "",
-        kitTog, size, prog),
+        kitTog, builtinSel(k), size, prog),
       d.asKit ? "" : recRow(k));
     if (u.zones && u.mix && !d.asKit) blk.append(mixTable(k, u));   /* ((#21) the sounds on the device; (#35) DRUM's lanes have LANE MIX instead) */
     if (d.asKit) blk.append(...kitPanel(k, d, tooBig, prog));
@@ -6476,6 +6578,7 @@ function renderSamples() {
           tb.append(el("tr", { class: "trimrow" }, el("td", { colspan: mx ? 7 : 4 }, trimCanvas(f)),
             el("td", {},
               el("button", { text: t("preview"), onclick: () => preview(f) }),
+              el("button", { text: t("wavSave"), onclick: () => wavSave(f) }),
               el("button", { text: t("autoTrim"), disabled: smpBusy || recActive(), onclick: () => {
                 [f.a, f.b] = autoTrim(f.raw);
                 f.s = takeSample(f.raw, f.a, f.b);
