@@ -448,6 +448,13 @@
       <div>
         <p class="bar"><button id="init" data-t="initSound"></button>
           <button id="factlib" data-t="factoryToLib" data-ic="symbol_folder"></button></p>
+        <div id="slotbar" hidden>
+          <p class="dim" data-t="slotsHelp"></p>
+          <p class="bar"><label><span data-t="slotSaveTo"></span> <select id="slto"></select></label>
+            <button id="slsave" data-t="slotSave" data-ic="port_disk"></button></p>
+          <p class="bar"><button id="slren" data-t="rename"></button>
+            <button id="slreset" data-t="slotReset" data-ic="symbol_trash"></button></p>
+        </div>
         <p class="bar"><button id="savefile" data-t="saveFile" data-ic="symbol_download"></button>
           <button id="loadfile" data-t="loadFile" data-ic="symbol_upload"></button>
           <input type="file" id="file" accept=".json,application/json" hidden></p>
@@ -588,12 +595,13 @@
         <h2 data-t="bank" data-ic="port_disk"></h2>
         <p class="dim" id="bankhint"></p>
         <div id="bankpane" hidden>
-          <div class="bar"><b id="bankhead"></b></div>
+          <div class="bar"><label id="banktypelab" hidden><span data-t="slotType"></span> <select id="banktype"></select></label> <b id="bankhead"></b></div>
           <div class="list" id="banklist"></div>
           <p class="bar" style="margin-top:6px">
             <button id="bkload" data-t="bankLoad" data-ic="symbol_folder_open"></button>
             <button id="bkstore" data-t="bankStore" data-ic="port_disk"></button>
             <button id="bkget" data-t="bankGet" data-ic="symbol_download"></button>
+            <button id="bkren" data-t="rename" hidden></button>
             <button id="bkerase" data-t="erase" data-ic="symbol_trash"></button>
           </p>
           <p class="bar">
@@ -883,6 +891,7 @@ const parse = {
         o.pe0 = trailer[r + 4] | trailer[r + 5] << 7;
         r += 6;
       }
+      if (trailer[r] === 0x5A && trailer[r + 1] === 1) { o.typed = trailer[r + 2]; r += 3; }   /* (seq build) the user presets: slots an engine has (8; 0: 32 for all) */
       if (trailer[r] === 0x58 && trailer[r + 1] === 1) { o.song2 = trailer[r + 2] & 127; r += 3; }   /* (2.0) the song's */
       if (trailer[r] === 0x59 && trailer[r + 1] === 1) o.cast = trailer[r + 2] & 127;   /* (Skiff Studio) the cast, last */
     }
@@ -920,6 +929,7 @@ const parse = {
     const o = { engine: r.b(), preset: r.b(), p: [], g: [] };
     for (let i = 0; i < info.pcount; i++) o.p.push(r.v());
     for (let i = 0; i < info.gcount; i++) o.g.push(r.v());
+    o.slot = info.typed && r.i < a.length ? r.b() - 1 : -1;   /* (seq build) the preset slot the sound is on, -1 none */
     return o;
   },
   [CMD.DESC](a) {
@@ -979,7 +989,7 @@ const parse = {
      track: the entry it is on, the one staged (-1: none), its pattern (0..63, -1 none), its 16 entries (pattern 1..64,
      (#28) PAT_REST a REST, 0 empty; REPS 1..16). (2.0) LIST2 the same, SONG 0..2 (2 ONCE) and a REPS byte 16 an entry on
      CHAIN (chain: its REPS 1); ((#30) snd: INFO 58 01 bit 1, each entry's sound after it, [0 none; 1..63 an engine + 1,
-     its preset; 64 + a user slot, 0]) */
+     its preset; 64 + a user slot (its low 6 bits), the slot's bit 6]) */
   [CMD.LIST](a, two = false, snd = false) {
     const r = new Reader(a), o = { op: r.b(), rc: r.b(), song: two ? r.b() : +!!r.b(), tracks: [] }, n = (v) => (v === 127 ? -1 : v);
     while (r.i < a.length) {
@@ -1912,6 +1922,8 @@ function readLibraryFile(obj, ctx) {
 
 /* device side; rq(r, opt) -> reply args (Link.request), info from INFO */
 const FLASH_OPT = { timeout: 2500, retries: 0 };
+const sndSlot = ([s0, s1]) => s0 - 64 + (s1 & 1) * 64;   /* LIST2's user sound <-> its slot */
+const slotSnd = (slot) => [64 + (slot & 63), slot >> 6];
 const presetPatches = (info) => !!(info && info.fm6 && info.fm6.caps & 2);   /* user presets carry FM6 patches (1.0.3) */
 const bank = {
   async list(rq) {
@@ -2703,7 +2715,7 @@ function makeMockDevice(opt = {}) {
     scenes: new Array(16).fill(null), sceneLast: -1, launch: 0, muteArm: new Array(NTRK).fill(0),
     smp: [0, 1, 2].map(() => ({ flash: new Uint8Array(SMP.SLOT_SIZE).fill(0xFF), zones: 0, name: "", len: 0, next: SMP.DATA_OFF,
       mix: SMP.MIX0() })),                            /* ((#21) LEVEL x 16, REV x 16, DLY x 16) */
-    bank: new Array(opt.slots || 32).fill(null),     /* user presets: {engine, name, p, pattern, grid, fm6 (FM6: its patch)} */
+    bank: new Array(opt.typed ? 112 : opt.slots || 32).fill(null),     /* user presets: {engine, name, p, pattern, grid, fm6 (FM6: its patch)} */
     uiCaps: opt.legacy || opt.v3 || opt.v5 ? 0 : opt.uiCaps ?? 25,   /* ((Skiff #27) 16: COLORS) */
     custom: { flags: 0, look: 0, c: new Array(11).fill(0), preview: null },   /* ((Skiff #27) THEME CUSTOM's set) */
     palette: 0, font: 0, monitor: 0, filter: 0, bankSig: 0,
@@ -2786,6 +2798,16 @@ function makeMockDevice(opt = {}) {
     const p = st.p.map((x, i) => (i < P_E0 && !trackOwn(i, P_E0) ? TP[i].def : x));
     fm4Apply(FM4.presetValues(p, k, P_E0));
   }
+  /* (seq build, opt.typed) 8 slots for every engine (none for DIGITAL), INIT until saved; a track's user: its slot + 1 */
+  const slotEng = (k) => (k < 8 ? 0 : (k >> 3) + 1), slotBase = (e) => (e ? e - 1 : 0) * 8;
+  const slotFree = (e) => { const i = st.bank.slice(slotBase(e), slotBase(e) + 8).findIndex((x) => !x); return i < 0 ? 0 : slotBase(e) + i + 1; };
+  const initSound = (e) => ({ engine: e, name: "INIT", p: Array.from({ length: P_COUNT }, (_, i) => (i < P_E0 ? TP[i].def
+    : e === FM6_E && i === P_E0 + 7 ? FM6_OWN : ENG[e].edit[i - P_E0].def)), pattern: patternFromSteps([]), grid: null, fm6: e === FM6_E ? FM6.INIT_PK.slice() : null });
+  const slotSound = (k) => st.bank[k] || (opt.typed && k < st.bank.length ? initSound(slotEng(k)) : null);
+  const loadSound = (u) => {                      /* (upreset.c up_load) the track's own parameters stay */
+    const own = st.p.slice(), p = u.p.map((x, i) => (trackOwn(i, P_E0) ? own[i] : x));
+    st.engine = u.engine; st.preset = 0; st.p = p;
+  };
   const snapshot = (name) => {                   /* (upreset.c up_store: a DRUM track that strikes a lane: its grid; an FM6
                                                      track: its patch, up_fm6.c) */
     const grid = isDrum() ? gridFromSteps(st.step) : null;
@@ -2816,7 +2838,7 @@ function makeMockDevice(opt = {}) {
       x.ties = a.length >= 17 && !x.hit && x.time !== 1 ? a[16] & ((1 << x.n) - 1) : 0;   /* editor of before) */
   }
   /* a few user presets to start with, each with its preset's suggested pattern stored (as UP_STORE would) */
-  [[0, 0, 0, "MY LEAD"], [1, FM6_E, 1, "GLASS BELL"], [2, 2, 3, "PHASE RESO"], [5, 3, 2, "8BIT ARP"]].forEach(([slot, e, p, name]) => {
+  if (!opt.typed) [[0, 0, 0, "MY LEAD"], [1, FM6_E, 1, "GLASS BELL"], [2, 2, 3, "PHASE RESO"], [5, 3, 2, "8BIT ARP"]].forEach(([slot, e, p, name]) => {
     setEngine(e); applyPreset(p);
     if (ENG[e].presets[p].pat) loadPattern(ENG[e].presets[p].pat - 1);
     st.bank[slot] = snapshot(name);
@@ -2830,6 +2852,11 @@ function makeMockDevice(opt = {}) {
   st.sel = 0; loadPattern(0);
   st.tracks[1].p[39] = -24; st.tracks[2].p[39] = 20; st.tracks[2].p[0] = 92;
   const project = () => JSON.parse(JSON.stringify({ tracks: st.tracks, sel: st.sel, g: st.g, songRows: st.songRows }));
+  if (opt.typed) [["MY LEAD", 0, 0], ["8BIT ARP", 2, 1]].forEach(([name, e, n]) => {   /* (two saved slots to look at) */
+    const was = st.engine, p = st.p, pr = st.preset;
+    st.p = p.slice(); st.engine = e; st.p = initSound(e).p; st.bank[slotBase(e) + n] = { ...initSound(e), name };
+    st.engine = was; st.p = p; st.preset = pr;
+  });
   st.slots[0] = project();
   /* ((Skiff W3) bank.c, as the mock needs it: the entry track k is on (127: on no entry's pattern), what uses pattern
      id, track k to entry e (at once stopped, staged playing; 1: empty), a MUTE to m (staged playing), STOP landing what
@@ -2870,10 +2897,10 @@ function makeMockDevice(opt = {}) {
   /* ((2.0, #30) bank.c song_snd_put) entry e of track k gets sound s (LIST2's two bytes; 0 0 none): rc 1 on an empty entry
      or for a sound it can't carry (no such engine or preset, a user slot not used, PHYS or GRAIN on a light track) */
   const sndPut = (k, e, s) => {
-    const [s0, s1] = s, light = k >= 4 && ["GRAIN", "PHYS"].includes((ENG[s0 >= 64 ? (st.bank[s0 - 64] || {}).engine : s0 - 1] || {}).name);
+    const [s0, s1] = s, light = k >= 4 && ["GRAIN", "PHYS"].includes((ENG[s0 >= 64 ? (slotSound(sndSlot(s)) || {}).engine : s0 - 1] || {}).name);
     if (s0 && (!st.lists[k][e][0] || light || (s0 < 64 ? !ENG[s0 - 1] || ENG[s0 - 1].name === "-" || s1 >= ENG[s0 - 1].presets.length
-      : s0 - 64 >= st.bank.length || !st.bank[s0 - 64]))) return 1;
-    st.snds[k][e] = [s0, s0 >= 64 ? 0 : s1];          /* (a user sound's second byte: 0, as kept) */
+      : sndSlot(s) >= st.bank.length || !slotSound(sndSlot(s))))) return 1;
+    st.snds[k][e] = [s0, s0 >= 64 ? (opt.typed ? s1 & 1 : 0) : s1];          /* (a user sound's second byte: 0, as kept) */
     return 0;
   };
   const muteTo = (k, m) => {
@@ -2899,6 +2926,7 @@ function makeMockDevice(opt = {}) {
       if (kitOn()) [0x4B, 1, 8].forEach(b);                    /* (Skiff W3) */
       if (projOn()) [0x57, 1, songOn() ? (tiesOn() ? 127 : 63) : 3].forEach(b);   /* ((#21) 32: SMP_MIX, with the song's; (2.0) 64 the ties) */
       if (projOn()) [0x49, 1, P_COUNT & 127, P_COUNT >> 7, P_E0 & 127, P_E0 >> 7].forEach(b);   /* ((Skiff 1.3) wide ids) */
+      if (opt.typed && projOn()) [0x5A, 1, 8].forEach(b);
       if (song2On()) [0x58, 1, sndM() ? 3 : 1].forEach(b);     /* ((2.0) LIST2, NEW, COPY+, CHAIN, ONCE, EMPTY, UNUSED;
                                                                    (#30) bit 1 the entries' sounds) */
     };
@@ -2924,12 +2952,12 @@ function makeMockDevice(opt = {}) {
         if (a.length < 2) return null;
         const start = a[0], n = Math.max(0, Math.min(a[1], UP.LIST_MAX, NB - start));
         b(start); b(n); b(NB);
-        for (let i = start; i < start + n; i++) { const u = st.bank[i]; b(u ? 1 : 0); b(u ? u.engine : 0); s(u ? u.name : ""); }
+        for (let i = start; i < start + n; i++) { const u = st.bank[i]; b(u ? 1 : 0); b(u ? u.engine : opt.typed ? slotEng(i) : 0); s(u ? u.name : ""); }
         break;
       }
       case CMD.UP_GET: {
         if (a.length < 1 || a[0] >= NB) return null;
-        const u = st.bank[a[0]];
+        const u = slotSound(a[0]);
         b(a[0]); b(u ? 1 : 0); b(u ? u.engine : 0); s(u ? u.name : "");
         for (let i = 0; i < P_COUNT; i++) v(u ? u.p[i] : 0);
         if (u && u.grid) {                          /* kind 1: the grid's low 7 bits, then its bit 7s */
@@ -2957,7 +2985,7 @@ function makeMockDevice(opt = {}) {
             r.b();
             grid = raw.map(([h, c]) => { const x = r.b(), hit = h | (x & 1) << 7; return [hit, (c | (x & 2) << 6) & hit]; });
           } else pattern = raw.map(([n, f]) => patNorm(n, f));
-          if (slot >= NB || engine >= ENG.length || !name.length || name.length > UP.NAME_MAX || /[^\x20-\x7E]/.test(name)) rc = 1;
+          if (slot >= NB || engine >= ENG.length || (opt.typed && engine !== slotEng(slot)) || !name.length || name.length > UP.NAME_MAX || /[^\x20-\x7E]/.test(name)) rc = 1;
           else {
             const saved = st.engine;                /* values clamped to the ranges of that engine */
             const pc = fromPerc({ engine, p }, ENG.map((x) => x.name), P_E0);   /* SAMPLE PERC: DRUM (upreset.c up_migrate) */
@@ -2972,14 +3000,16 @@ function makeMockDevice(opt = {}) {
       case CMD.UP_STORE: {
         if (a.length < 2) return null;
         const name = new Reader(a.slice(1)).s();
-        const rc = a[0] >= NB || name.length > UP.NAME_MAX ? 1 : 0;
-        if (!rc) st.bank[a[0]] = snapshot(name || `${ENG[st.engine].name} ${String(a[0] + 1).padStart(2, "0")}`);   /* (FM6: its patch) */
+        const rc = a[0] >= NB || name.length > UP.NAME_MAX ? 1 : opt.typed && slotEng(a[0]) !== st.engine ? 2 : 0;
+        if (!rc && opt.typed) { st.bank[a[0]] = snapshot(name || `${ENG[st.engine].name} ${a[0] % 8 + 1}`); st.tracks[st.sel].user = a[0] + 1; }
+        else if (!rc) st.bank[a[0]] = snapshot(name || `${ENG[st.engine].name} ${String(a[0] + 1).padStart(2, "0")}`);   /* (FM6: its patch) */
         b(a[0]); b(rc);
         break;
       }
       case CMD.UP_LOAD: {
         if (a.length < 1) return null;
-        const u = st.bank[a[0]];
+        const u = slotSound(a[0]);
+        if (u) st.tracks[st.sel].user = a[0] + 1;
         if (u) {                                    /* the sound only (upreset.c up_load): the steps and the track's own */
           const own = st.p.slice();                 /* parameters (TRACK_OWN: mix, ARP, SCL, LEN.., SLICER) stay */
           const p = u.p.map((x, i) => (trackOwn(i, P_E0) ? own[i] : x));
@@ -3021,7 +3051,7 @@ function makeMockDevice(opt = {}) {
         const engine = a[0], preset = v14dec(a[1], a[2]), count = a[3];
         const limit = engine === ENG.length ? st.bank.length : engine < ENG.length ? ENG[engine].presets.length : 0;
         if (a.length !== 4 || preset < 0 || preset >= limit ||
-            (cmd === CMD.FAV_GET ? !count || count > 32 || preset + count > limit : count > 1 || engine === ENG.length && count && !st.bank[preset])) { b(1); break; }
+            (cmd === CMD.FAV_GET ? !count || count > 32 || preset + count > limit : count > 1 || engine === ENG.length && count && !slotSound(preset))) { b(1); break; }
         if (cmd === CMD.FAV_SET) st.favorites[engine][preset] = !!count;
         b(cmd === CMD.FAV_SET ? (opt.noFlash ? 3 : opt.deferSettings ? 4 : 0) : 0); b(engine); v(preset); b(count);
         if (cmd === CMD.FAV_GET) for (let i = 0; i < count; i++) b(!!st.favorites[engine][preset + i]);
@@ -3210,7 +3240,11 @@ function makeMockDevice(opt = {}) {
         if (!d) return null;
         const arr = sc ? st.g : st.p;
         if (cmd === CMD.SET && a.length >= 4) {
-          if (sc === 1 && id === G_ENGSEL) setEngine(clamp(v14dec(a[2], a[3]), 0, ENG.length - 1));
+          if (sc === 1 && id === G_ENGSEL && opt.typed) {   /* (an INIT sound, on the engine's first free slot) */
+            const e = clamp(v14dec(a[2], a[3]), 0, ENG.length - 1) || 0, x = e === 1 ? FM6_E : e;
+            loadSound(initSound(x)); st.tracks[st.sel].user = slotFree(x);
+            if (x === FM6_E) { st.tracks[st.sel].fm6 = FM6.INIT_PK.slice(); fm6Adopt(st.tracks[st.sel]); }
+          } else if (sc === 1 && id === G_ENGSEL) setEngine(clamp(v14dec(a[2], a[3]), 0, ENG.length - 1));
           else if (d.max > d.min) arr[id] = enumOrig(d, clamp(v14dec(a[2], a[3]), d.min, d.max));
           if (!sc && id === P_E0 + 7 && st.engine === FM6_E) fm6Slot(st.tracks[st.sel], arr[id]);   /* PTCH (fm6_poll) */
         }
@@ -3219,6 +3253,7 @@ function makeMockDevice(opt = {}) {
       }
       case CMD.DUMP:
         b(st.engine); b(st.preset); st.p.forEach(v); st.g.forEach(v);
+        if (opt.typed) b(st.tracks[st.sel].user || 0);
         break;
       case CMD.TRACK:
         if (a.length >= 1 && a[0] < NTRK) st.sel = a[0];
@@ -3579,6 +3614,9 @@ function engineOrder(names) {
 
 function devicePresetRows(info, names, preferences) {
   if (!preferences || !(preferences.state.caps & 8)) return [];
+  if (info.typed) return engineOrder(info.engines).flatMap((engine) => preferences.slots.slots.filter((s) => s.engine === engine))
+    .map((s) => ({ engine: info.nengines, preset: s.slot, name: s.used ? s.name : "INIT", user: true, init: !s.used,
+      favorite: !!(preferences.favorites[info.nengines] || [])[s.slot] })).filter((row) => !preferences.state.filter || row.favorite);
   const rows = engineOrder(info.engines).filter((engine) => names[engine]).flatMap((engine) => names[engine]
     .map((name, preset) => ({ engine, preset, name, user: false })).filter((row) => aliasOf(names[engine], row.preset) === row.preset));
   for (const slot of preferences.slots.slots) if (slot.used)
@@ -3772,6 +3810,9 @@ const TEXT = {
     exportPatch: "書き出し", saveToLib: "今の音色をライブラリへ", import: "読み込み", exportLib: "ライブラリを書き出し",
     factoryToLib: "ライブラリへコピー", libEmpty: "ライブラリは空です。「今の音色をライブラリへ」やファクトリープリセットのコピー、本体スロットからの取り込み、ファイルの読み込みで追加できます。",
     noMatch: "該当なし", noLibDB: "（ブラウザに保存できません。再読み込みで消えます）",
+    slotsHelp: "音色の種類ごとにスロットが 8 つあります。保存するまではどれも INIT です。クリックで読込。", slotSave: "保存", slotSaveTo: "保存先", slotReset: "INIT に戻す",
+    slotType: "種類", slotWrong: "このスロットに入る音色の種類: ", slotNone: "先に保存してください: ", slotRenamed: "名前を変えました: ", slotIsInit: "INIT に戻しました: ",
+    confirmReset: "{n}（{name}）を INIT に戻しますか？ 保存した音色は消えます。", confirmSlotOver: "{n}（{name}）を上書きしますか？",
     bank: "本体のユーザープリセット", bankLoad: "読込", bankStore: "今の音色を保存", bankGet: "ライブラリへ",
     exportBank: "バンクを書き出し", dndHelp: "ライブラリとスロットの間はドラッグでもコピーできます。",
     confirmOverwrite: "スロット {n}（{name}）を上書きしますか？", confirmEraseSlot: "スロット {n}（{name}）を消去しますか？",
@@ -3939,6 +3980,9 @@ const TEXT = {
     exportPatch: "Export", saveToLib: "Save current sound", import: "Import", exportLib: "Export library",
     factoryToLib: "Copy to library", libEmpty: "The library is empty. Add sounds with \"Save current sound\", by copying a factory preset or a device slot, or by importing a file.",
     noMatch: "No match", noLibDB: "(this browser cannot store it: it is gone after a reload)",
+    slotsHelp: "Every sound type has 8 slots. A slot is INIT until you save a sound in it. Click one to load it.", slotSave: "Save", slotSaveTo: "Save to", slotReset: "Reset to INIT",
+    slotType: "Sound type", slotWrong: "Not stored. That slot only takes this sound type: ", slotNone: "Nothing saved there yet: ", slotRenamed: "Renamed: ", slotIsInit: "INIT again: ",
+    confirmReset: "Reset {n} ({name}) to INIT? The saved sound is erased.", confirmSlotOver: "Overwrite {n} ({name})?",
     bank: "User presets on the device", bankLoad: "Load", bankStore: "Store current sound", bankGet: "To library",
     exportBank: "Export bank", dndHelp: "You can also drag between the library and the slots.",
     confirmOverwrite: "Overwrite slot {n} ({name})?", confirmEraseSlot: "Erase slot {n} ({name})?",
@@ -4121,7 +4165,7 @@ const lreq = (op, k, e, v) => req.list(op, k, e, v, song2());
 const sndOn = () => !!(dev && dev.info && dev.info.song2 & 2);
 function sndName([s0, s1]) {
   if (!s0) return "";
-  if (s0 >= 64) { const x = dev.bank && dev.bank.slots[s0 - 64]; return x && x.used ? x.name : slotName(s0 - 64); }
+  if (s0 >= 64) { const n = sndSlot([s0, s1]), x = dev.bank && dev.bank.slots[n]; return x && x.used ? x.name : slotName(n); }
   return (dev.names[s0 - 1] || [])[s1] || `${dev.info.engines[s0 - 1] || "?"} ${s1 + 1}`;
 }
 const trackEngineOk = (k, e) => !((dev.info.light.tracks >> k) & 1) || !((dev.info.light.engines >> e) & 1);
@@ -4304,14 +4348,14 @@ function renderEntry(L, Q) {
   if (sndOn()) {
     const now = `${en.snd[0]},${en.snd[1]}`, groups = dev.info.engines.map((name, ei) => {
       const ns = dev.names[ei] || [];
-      return name === "-" || !trackEngineOk(k, ei) || !ns.length ? null : el("optgroup", { label: name },
+      return typed() || name === "-" || !trackEngineOk(k, ei) || !ns.length ? null : el("optgroup", { label: name },
         ...ns.map((pn, pi) => (aliasOf(ns, pi) === pi ? el("option", { value: `${ei + 1},${pi}`, text: pn }) : null)).filter(Boolean));
     }).filter(Boolean);
     const users = dev.bank ? dev.bank.slots.filter((u) => u.used && trackEngineOk(k, u.engine)) : [];
     snd = el("select", { "aria-label": t("sgSound"), disabled: !en.pat },
       el("option", { value: "0,0", text: t("sgNoSound") }), ...groups,
       ...(users.length ? [el("optgroup", { label: t("sgUserSounds") },
-        ...users.map((u) => el("option", { value: `${64 + u.slot},0`, text: `${slotName(u.slot)} ${u.name}` })))] : []));
+        ...users.map((u) => el("option", { value: slotSnd(u.slot).join(), text: `${slotName(u.slot)} ${u.name}` })))] : []));
     if (![...snd.options].some((o) => o.value === now))   /* (one not offered: a user sound not read yet) */
       snd.append(el("option", { value: now, text: sndName(en.snd) }));
     snd.value = now;
@@ -4403,7 +4447,7 @@ const stepEdit = new Map(); /* index -> time of the last edit */
 const EXPECT = { pcount: 91, gcount: 27, pe0: 83 };
 /* the same layout without the chord keys (P_COUNT 89, P_E0 81), the FM operator ENVs too (69, 61) or the matrix
    (firmware 1.0: 57, 49) */
-const knownLayout = (info) => info.gcount === EXPECT.gcount &&
+const knownLayout = (info) => (info.gcount === EXPECT.gcount || info.gcount === 28) &&   /* (28: 2.7's, one more global) */
   [[149, 141], [146, 138], [143, 135], [135, 127], [125, 117], [103, 95], [100, 92], [99, 91], [91, 83], [89, 81], [69, 61], [57, 49]].some(([c, e]) => info.pcount === c && info.pe0 === e);
 const P = { LEVEL: 0, SLEN: 29 };
 const LAYOUT = (pe0) => [
@@ -4426,13 +4470,13 @@ const LAYOUT = (pe0) => [
   { t: "FX", pages: [["FX", 0, [33, 34, 35, 36]], ...(pe0 >= 117 ? [["DRIVE", 0, [33, ...P_DRIVE]]] : []),
     ...(pe0 >= 127 ? [["INSERT", 0, P_INSERT], ["MIX", 0, [P_IMIX]]] : []),   /* ((1.3) the track's INSERT; (2.5) its MIX
                                                     on the device: INSERT's PRESETS, INSERT 2 before) */
-    ["SLICER", 0, [45, 46, 47, 48]], ...(pe0 >= 95 ? [["DUCK", 0, P_DUCK]] : []), ["DLY", 1, [4, 5, 6, 7]], ["REVERB", 1, [24, 8, 9]], ["CHORUS", 1, pe0 >= 117 ? [10, 11, 25, 26] : [10, 11]]] },   /* G_RTYPE 24: ROOM / SPRING */
+    ["SLICER", 0, [45, 46, 47, 48]], ...(pe0 >= 95 ? [["DUCK", 0, P_DUCK]] : []), ["DLY", 1, [4, 5, 6, 7, 27]], ["REVERB", 1, [24, 8, 9]], ["CHORUS", 1, pe0 >= 117 ? [10, 11, 25, 26] : [10, 11]]] },   /* G_RTYPE 24: ROOM / SPRING */
   { t: "SCALE", pages: [["SCALE", 0, [25, 26, 27, 28]],
     ...(pe0 >= 83 ? [["CHORD", 0, pe0 >= 140 ? [...P_CHORD, ...P_STRUM] : P_CHORD]] : []),   /* CHRD VOIC 81, 82; (2.5)
                                                     STRUM DIR 138, 139 */
     ...(pe0 >= 138 ? [["FOLLOW", 0, P_FOLLOW]] : [])] },   /* ((2.1) FOLLOW MODE NOTE 135..137) */
   { t: "ARP", pages: [["ARP", 0, [17, 18, 19, 20]], ["ARP 2", 0, [21, 22, 23, 24]]] },
-  { t: "SEQ PATTERN", tab: "seqgroups", pages: [["PATTERN", 0, [29, 30, 31, 32]], ...(pe0 >= 92 ? [["PLAY", 0, [P_DIR]]] : [])] },
+  { t: "SEQ PATTERN", tab: "seqgroups", pages: [["PATTERN", 0, pe0 >= 141 ? [140, 29, 30, 31, 32] : [29, 30, 31, 32]], ...(pe0 >= 92 ? [["PLAY", 0, [P_DIR]]] : [])] },
   { t: "GLOBAL", tab: "setgroups", pages: [["GLOBAL", 1, [0, 1, 2, 3]], ["SYSTEM", 1, [14]]] },   /* G_ROUTE: MIDI IN */
 ];
 /* globals that are actions or placeholders on the device: buttons instead, or hidden */
@@ -4465,7 +4509,7 @@ async function connect() {
   sayK("connecting");
   try {
     if (!access) {
-      if (MOCK) { mock = makeMockDevice({ legacy: QS.get("legacy") === "1" }); access = mock.access; }
+      if (MOCK) { mock = makeMockDevice({ legacy: QS.get("legacy") === "1", typed: QS.get("slots") !== "32" }); access = mock.access; }
       else {
         sayK("connecting", " (1/3: asking the browser for MIDI + SysEx)");
         try { access = await within(navigator.requestMIDIAccess({ sysex: true }), 20000, "slow"); }
@@ -4776,6 +4820,9 @@ function updateBrowser() {
   for (const o of sel.options) o.disabled = !engineAllowed(+o.value);   /* (greyed: the device refuses them there) */
   if (document.activeElement !== sel) sel.value = String(e);
   const ps = $("preset");
+  $("slotbar").hidden = !typed();
+  $("factlib").hidden = typed();
+  if (typed()) { renderSlots(); return; }
   const names = dev.names[e] || [];
   if (ps.dataset.engine !== String(e)) {
     ps.replaceChildren(...names.map((n, i) => el("option", { value: i, text: n, hidden: aliasOf(names, i) !== i })));
@@ -4998,13 +5045,14 @@ async function sendSet(s, id, k) {
 
 /* engine / preset browser */
 $("engine").addEventListener("change", () => choosePreset(+$("engine").value, 0));
-$("preset").addEventListener("change", () => { if (dev) choosePreset(dev.dump.engine, +$("preset").value); });
+$("preset").addEventListener("change", () => { if (typed()) slotPick(+$("preset").value); else if (dev) choosePreset(dev.dump.engine, +$("preset").value); });
 async function choosePreset(e, p) {
   if (!dev) return;
   const releaseBusy = beginBusy();
   try {
     selfLoad(true);
-    parse[CMD.PRESET](await rq(req.preset(e, p)));
+    if (typed()) await rq(req.set(1, gEng(), e));     /* (an INIT sound, on the type's first free slot) */
+    else parse[CMD.PRESET](await rq(req.preset(e, p)));
     await afterSoundChange();
   } catch (err) { report(err); } finally { releaseBusy(); }
 }
@@ -5141,7 +5189,7 @@ $("backup-file").addEventListener("change", () => {
     if (file.size > 600000) throw new Error("Backup file too large");
     const { readBackup, restoreBackup } = await backupModule();
     let archive = readBackup(await file.text()), say = "", only = null; assertSession(d);
-    if (d.info.song2) {                              /* ((2.0, Tier B 10) a unit of 2.0: what it can't read, converted first */
+    if (d.info.song2 && archive.objects.length < 33) {   /* (33: (seq build)'s own, nothing of before) ((2.0, Tier B 10) a unit of 2.0: what it can't read, converted first */
       const { loadConverter } = await import("./conv/conv.js");
       const r = (await loadConverter(new URL("conv/conv.wasm", location.href).href)).convert(archive);
       const bad = r.report.filter((x) => x.what.startsWith("refused")).map((x) => x.id);
@@ -6685,7 +6733,7 @@ const mixTouched = (kind, i) => mixDrag === `${kind}:${i}` || performance.now() 
   || (!!dev && kind === "lv" && dev.link.hasQueued("mix:" + i))
   || (kind === "pan" && (panWant.has(i) || (!!dev && dev.link.hasQueued("pan:" + i))));
 function trackName(x) {
-  return [dev.info.engines[x.engine], (dev.names[x.engine] || [])[x.preset]].filter(Boolean).join(" ");
+  return [dev.info.engines[x.engine], typed() ? "" : (dev.names[x.engine] || [])[x.preset]].filter(Boolean).join(" ");
 }
 
 async function readMixer(d = dev, full = tab === "tracks") {
@@ -7009,7 +7057,7 @@ setInterval(async () => {
   try {
     const dump = await getDump();
     if (d !== dev) return;
-    const soundChanged = dump.engine !== d.dump.engine || dump.preset !== d.dump.preset;
+    const soundChanged = dump.engine !== d.dump.engine || dump.preset !== d.dump.preset || dump.slot !== d.dump.slot;
     const engineChanged = dump.engine !== d.dump.engine;
     const oldLen = d.dump.p[pSlen()];
     for (const [k, c] of ctl) {
@@ -7226,7 +7274,7 @@ function renderPreferences(force = false) {
     const load = el("button", { text: name, disabled: !row.user && !engineAllowed(row.engine) });   /* (phase 6: a light
                                                                                        * track's greyed engines) */
     load.addEventListener("click", () => { if (!dev || busy) return; row.user ? bankLoad(row.preset) : choosePreset(row.engine, row.preset); });
-    table.append(el("tr", {}, el("td", {}, star), el("td", {}, load), el("td", { text: row.user ? t("bank") : d.info.engines[row.engine] })));
+    table.append(el("tr", {}, el("td", {}, star), el("td", {}, load), el("td", { text: typed() ? "" : row.user ? t("bank") : d.info.engines[row.engine] })));
   }
   $("device-preset-list").replaceChildren(rows.length ? table : el("p", { class: "dim", text: t("deviceEmpty") }));
 }
@@ -7243,7 +7291,7 @@ $("savefile").addEventListener("click", () => op(async () => {
   if (dev.stepsStale) await loadSteps();             /* ((Skiff W7) read for it) */
   const engine = dev.dump.engine, preset = dev.dump.preset;
   const data = { format: "felucca-patch", version: 1, firmware: dev.info.version,
-    engineName: dev.info.engines[engine], presetName: (dev.names[engine] || [])[preset],
+    engineName: dev.info.engines[engine], presetName: typed() ? slotSaid(dev.dump.slot) : (dev.names[engine] || [])[preset],
     engine, preset, p: dev.dump.p.slice(), g: dev.dump.g.slice(),
     steps: dev.steps.map((s) => ({ n: s.n, notes: s.notes.slice(), time: s.time, flags: s.flags, vel: s.vel,   /* ((Skiff W1) */
       hit: s.hit | 0, acc: s.acc | 0, chance: s.chance ?? 100, ratchet: s.ratchet ?? 1, flam: s.flam | 0, cond: s.cond | 0,   /* whole) */
@@ -7270,6 +7318,7 @@ $("file").addEventListener("change", async () => {
   const releaseBusy = beginBusy();
   try {
     selfLoad(true);
+    if (typed()) await rq(req.set(1, gEng(), data.engine)); else
     await rq(req.preset(data.engine, data.preset));
     dev.dump = await getDump();
     await rereadEngineDesc();
@@ -7344,7 +7393,13 @@ let libSel = null, bankSel = null;
 let libBusy = false;           /* a library / bank operation is running */
 const newId = () => (self.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const nowIso = () => new Date().toISOString();
-const slotName = (i) => "U" + String(i + 1).padStart(2, "0");
+/* (seq build) 8 slots for every engine: "ANALOG 3"; slotSaid: the name of the sound saved there ("" none) */
+const typed = () => !!(dev && dev.info && dev.info.typed && dev.bank);
+const slotName = (i) => { const s = typed() && dev.bank.slots[i];
+  return s ? `${dev.info.engines[s.engine]} ${i % dev.info.typed + 1}` : "U" + String(i + 1).padStart(2, "0"); };
+const slotSaid = (i) => { const s = i >= 0 && dev.bank.slots[i]; return s && s.used ? s.name : ""; };
+const slotsOf = (e) => dev.bank.slots.filter((s) => s.engine === e);
+let bankEng = null, bankEngAt = null, libSelAt = null;   /* the type the panel shows; the sound's as it was set */
 const libCtx = () => (dev && dev.keys ? { keys: dev.keys, engines: dev.info.engines, firmware: dev.info.version, pe0: dev.info.pe0 }
   : { keys: libMeta.keys, engines: libMeta.engines, firmware: "", pe0: libMeta.pe0 });
 
@@ -7469,6 +7524,14 @@ function renderLib() {
   const sel = lib.find((p) => p.id === libSel);
   for (const id of ["libren", "libtags", "libdup", "libdel", "libexp1"]) $(id).disabled = !sel;
   $("libaud").disabled = !sel || !dev || libBusy;
+  if (libSel !== libSelAt) {                        /* (seq build) a sound picked: its type's slots, the first free one */
+    libSelAt = libSel;
+    if (sel && typed() && engineOk(sel)) {
+      const l = slotsOf(sel.engine);
+      if (l.length && !(bankSel != null && l.some((s) => s.slot === bankSel))) { bankEng = sel.engine; bankSel = (l.find((s) => !s.used) || l[0]).slot; renderBank(); }
+      else if (l.length) { bankEng = sel.engine; renderBank(); }
+    }
+  }
   $("libput").disabled = !sel || !dev || !dev.bank || bankSel == null || libBusy;
   $("libsave").disabled = !dev || libBusy;
   $("libexport").disabled = !lib.length;
@@ -7481,19 +7544,32 @@ function renderBank() {
   $("bankhint").textContent = t(!dev || !dev.dump ? "bankConnect" : "bankNone");
   if (!dev || !dev.bank) { pane.hidden = true; return; }
   pane.hidden = false;
-  const b = dev.bank, used = b.slots.filter((x) => x.used).length;
-  $("bankhead").textContent = `${used} / ${b.total} ${t("used")}`;
+  const b = dev.bank, ty = typed(), bt = $("banktype");
+  if (ty && bankEngAt !== dev.dump.engine) { bankEngAt = bankEng = dev.dump.engine; bankSel = dev.dump.slot >= 0 ? dev.dump.slot : null; }
+  if (ty && !slotsOf(bankEng).length) bankEng = b.slots[0].engine;
+  if (ty && bankSel != null && b.slots[bankSel].engine !== bankEng) bankSel = null;
+  const shown = ty ? slotsOf(bankEng) : b.slots, used = shown.filter((x) => x.used).length;
+  $("banktypelab").hidden = $("bkren").hidden = !ty;
+  $("bkerase").dataset.t = ty ? "slotReset" : "erase";
+  setLabel($("bkerase"), t($("bkerase").dataset.t));
+  if (ty) {
+    bt.replaceChildren(...engineOrder(dev.info.engines).filter((e) => slotsOf(e).length)
+      .map((e) => el("option", { value: e, text: engineLabel(dev.info.engines, e) })));
+    bt.value = String(bankEng);
+    renderSlots();
+  }
+  $("bankhead").textContent = `${used} / ${shown.length} ${t("used")}`;
   const tb = el("table", {}, el("colgroup", {}, el("col", { class: "n" }), el("col"), el("col", { class: "e" })),
     el("tr", {}, el("th", { text: "#" }), el("th", { text: t("name") }), el("th", { text: t("engine") })));
-  for (const x of b.slots) {
+  for (const x of shown) {
     const tr = el("tr", { "data-slot": x.slot, class: [x.slot === bankSel ? "sel" : "", x.used ? "" : "empty"].filter(Boolean).join(" ") || null,
       draggable: x.used ? "true" : null },
-      el("td", { text: slotName(x.slot) }), el("td", { text: x.used ? x.name : t("empty") }),
+      el("td", { text: ty ? String(x.slot % dev.info.typed + 1) : slotName(x.slot) }), el("td", { text: x.used ? x.name : ty ? "INIT" : t("empty") }),
       el("td", { text: x.used ? engineLabel(dev.info.engines, x.engine) : "" }));
     tr.addEventListener("click", () => { bankSel = x.slot; renderBank(); renderLib(); });
-    tr.addEventListener("dblclick", () => { if (x.used) bankLoad(x.slot); });
+    tr.addEventListener("dblclick", () => { if (x.used || ty) bankLoad(x.slot); });
     tr.setAttribute("aria-selected", String(x.slot === bankSel));
-    rowKeys(tr, "bank", x.slot, () => { bankSel = x.slot; renderBank(); renderLib(); }, () => { if (x.used) bankLoad(x.slot); });
+    rowKeys(tr, "bank", x.slot, () => { bankSel = x.slot; renderBank(); renderLib(); }, () => { if (x.used || ty) bankLoad(x.slot); });
     tr.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-felucca-slot", String(x.slot)); e.dataTransfer.effectAllowed = "copy"; });
     tr.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-felucca-lib")) { e.preventDefault(); tr.classList.add("over"); } });
     tr.addEventListener("dragleave", () => tr.classList.remove("over"));
@@ -7509,12 +7585,13 @@ function renderBank() {
   rowRefocus("bank", $("banklist"), "data-slot");
   const s = bankSel == null ? null : b.slots[bankSel];
   const idle = !libBusy;
-  $("bkload").disabled = !s || !s.used || !idle;
-  $("bkstore").disabled = !s || !idle;
+  $("bkload").disabled = !s || (!s.used && !ty) || !idle;
+  $("bkstore").disabled = !s || !idle || (ty && s.engine !== dev.dump.engine);
+  $("bkren").disabled = !s || !s.used || !idle;
   $("bkget").disabled = !s || !s.used || !idle;
   $("bkerase").disabled = !s || !s.used || !idle;
   $("bkrefresh").disabled = !idle;
-  $("bkexport").disabled = !used || !idle;
+  $("bkexport").disabled = !b.slots.some((x) => x.used) || !idle;
 }
 /* a slot dropped on the library: copy it there */
 $("liblist").addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-felucca-slot")) { e.preventDefault(); $("liblist").classList.add("over"); } });
@@ -7539,6 +7616,7 @@ const checkRc = (rc) => { if (rc) throw new Error(t("flashFail").replace("{rc}",
 async function refreshSlot(slot, d = dev) {
   const r = parse[CMD.UP_LIST](await sessionRequest(d, req.upList(slot, 1)));
   if (d.bank && r.slots[0]) d.bank.slots[slot] = r.slots[0];
+  if (d === dev && typed()) renderSlots();
 }
 
 function libAudition(id) {
@@ -7557,7 +7635,7 @@ function libAudition(id) {
 $("libaud").addEventListener("click", () => libAudition(libSel));
 
 $("libsave").addEventListener("click", () => libOp(async (d, rqf) => {
-  const def = upName((dev.names[dev.dump.engine] || [])[dev.dump.preset] || dev.info.engines[dev.dump.engine]);
+  const def = upName((typed() ? slotSaid(dev.dump.slot) : (dev.names[dev.dump.engine] || [])[dev.dump.preset]) || dev.info.engines[dev.dump.engine]);
   const name = prompt(t("promptName"), def);
   if (name == null) return;
   const { patch } = await capturePatch(rqf, dev.info, name.trim() || def);
@@ -7589,6 +7667,7 @@ function libPut(id, slot) {
   if (!p || !dev || !dev.bank || slot == null || libBusy) return;
   const s = dev.bank.slots[slot];
   if (!engineOk(p)) { sayK("badEngine", p.engineName || p.engine); return; }
+  if (typed() && s.engine !== p.engine) { sayK("slotWrong", dev.info.engines[s.engine]); return; }
   if (s.used && !confirm(t("confirmOverwrite").replace("{n}", slotName(slot)).replace("{name}", s.name))) return;
   libOp(async (d, rqf) => {
     const keep4 = p.fm4 && dev.info.engines[1] === "-" && p.fm4.length === dev.info.pcount;   /* a converted DIGITAL sound:
@@ -7693,7 +7772,7 @@ function rowRefocus(list, box, attr) {
 function bankLoad(slot) {
   if (!dev || !dev.bank || slot == null || libBusy) return;
   const s = dev.bank.slots[slot];
-  if (s && s.used && lightRefuses(dev.info, dev.sel ?? 0, s.engine)) {   /* ((Skiff W4) refused, said why: the device's */
+  if (s && (s.used || typed()) && lightRefuses(dev.info, dev.sel ?? 0, s.engine)) {   /* ((Skiff W4) refused, said why: the device's */
     sayK("lightRefused", `${dev.info.engines[s.engine]} T${(dev.sel ?? 0) + 1}`);   /* rc is 1 for an empty slot too) */
     return;
   }
@@ -7702,12 +7781,80 @@ function bankLoad(slot) {
     const rc = await bank.load(rqf, slot);
     if (rc) { sayK(s && s.used ? "loadRefused" : "emptySlot", slotName(slot)); return; }
     await afterSoundChange("ready", d);
-    sayK("loadedUser", `${slotName(slot)} ${s.name}`);
+    sayK("loadedUser", `${slotName(slot)} ${typed() && !s.used ? "INIT" : s.name}`);
   });
 }
 $("bkload").addEventListener("click", () => bankLoad(bankSel));
+/* (seq build) the Sound tab's slots: the 8 of the track's type; the one its sound is on is the list's value */
+function renderSlots() {
+  if (!typed() || !dev.dump) return;
+  $("slotbar").hidden = false;
+  $("factlib").hidden = true;
+  const l = slotsOf(dev.dump.engine), ps = $("preset"), to = $("slto"), at = dev.dump.slot;
+  const sig = JSON.stringify([dev.dump.engine, l.map((s) => [s.slot, s.used, s.name])]);
+  const opts = () => l.map((s) => el("option", { value: s.slot, text: `${s.slot % dev.info.typed + 1}  ${s.used ? s.name : "INIT"}` }));
+  if (ps.dataset.engine !== sig) {
+    const was = to.value;
+    ps.replaceChildren(...opts());
+    to.replaceChildren(...opts());
+    ps.dataset.engine = sig;
+    to.value = was;
+  }
+  ps.value = l.some((s) => s.slot === at) ? String(at) : "";
+  if (to.dataset.at !== String(at) || to.value === "") {
+    to.value = l.length ? String(l.some((s) => s.slot === at) ? at : (l.find((s) => !s.used) || l[0]).slot) : "";
+    to.dataset.at = String(at);
+  }
+  const here = l.find((s) => s.slot === at), off = libBusy;
+  $("slsave").disabled = off || !l.length;
+  $("slren").disabled = $("slreset").disabled = off || !here || !here.used;
+}
+function slotPick(slot) { if (dev && dev.bank.slots[slot]) bankLoad(slot); }
+function slotStore(slot) {
+  const s = dev && dev.bank && dev.bank.slots[slot];
+  if (!s || libBusy) return;
+  if (s.engine !== dev.dump.engine) { sayK("slotWrong", dev.info.engines[s.engine]); return; }
+  const name = prompt(t("promptNameAuto"), s.used ? s.name : slotSaid(dev.dump.slot));
+  if (name == null) return;
+  if (s.used && !confirm(t("confirmSlotOver").replace("{n}", slotName(slot)).replace("{name}", s.name))) return;
+  libOp(async (d, rqf) => {
+    checkRc(await bank.store(rqf, slot, name.trim()));
+    d.dump = await getDump(d);                      /* (the sound is on that slot now) */
+    await refreshSlot(slot, d);
+    sayK("storedSlot", `${slotName(slot)} ${dev.bank.slots[slot].name}`);
+  });
+}
+function slotRename(slot) {
+  const s = dev && dev.bank && dev.bank.slots[slot];
+  if (!s || libBusy) return;
+  if (!s.used) { sayK("slotNone", slotName(slot)); return; }
+  const v = prompt(t("promptName"), s.name);
+  if (v == null || !v.trim() || upName(v.trim()) === s.name) return;
+  libOp(async (d, rqf) => {
+    const u = await bank.get(rqf, d.info, slot);    /* (the same sound under another name: its patch and kit stay) */
+    checkRc(await bank.put(rqf, slot, { ...u, name: upName(v.trim()) }, d.info));
+    await refreshSlot(slot, d);
+    sayK("slotRenamed", `${slotName(slot)} ${dev.bank.slots[slot].name}`);
+  });
+}
+function slotErase(slot) {
+  const s = dev && dev.bank && dev.bank.slots[slot];
+  if (!s || libBusy) return;
+  if (!s.used || !confirm(t("confirmReset").replace("{n}", slotName(slot)).replace("{name}", s.name))) return;
+  libOp(async (d, rqf) => {
+    checkRc(await bank.erase(rqf, slot));
+    await refreshSlot(slot, d);
+    sayK("slotIsInit", slotName(slot));
+  });
+}
+$("slsave").addEventListener("click", () => slotStore(+$("slto").value));
+$("slren").addEventListener("click", () => slotRename(dev.dump.slot));
+$("slreset").addEventListener("click", () => slotErase(dev.dump.slot));
+$("bkren").addEventListener("click", () => slotRename(bankSel));
+$("banktype").addEventListener("change", () => { bankEng = +$("banktype").value; bankSel = null; renderBank(); renderLib(); });
 $("bkstore").addEventListener("click", () => {
   const slot = bankSel;
+  if (typed() && slot != null) { slotStore(slot); return; }
   if (!dev || !dev.bank || slot == null) return;
   const s = dev.bank.slots[slot];
   const name = prompt(t("promptNameAuto"), s.used ? s.name : "");
@@ -7733,6 +7880,7 @@ function bankGet(slot) {
 $("bkget").addEventListener("click", () => bankGet(bankSel));
 $("bkerase").addEventListener("click", () => {
   const slot = bankSel;
+  if (typed() && slot != null) { slotErase(slot); return; }
   if (!dev || !dev.bank || slot == null) return;
   const s = dev.bank.slots[slot];
   if (!s.used || !confirm(t("confirmEraseSlot").replace("{n}", slotName(slot)).replace("{name}", s.name))) return;

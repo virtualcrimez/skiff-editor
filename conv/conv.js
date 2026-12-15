@@ -10,7 +10,7 @@
 // felucca.c conv_note). Refused: damaged (the unit refuses it too: a restore leaves it out); "kept as it was: the
 // patterns are full": an old project no free pattern could take, which a 2.0 unit keeps whole (OLD FORMAT) for later. An archive without the pattern bank is Felucca's (or Skiff's before it): its user presets of
 // Felucca 1.2+ are mapped by name (conv_source).
-import { BACKUP_IDS, bkCrc } from "../fm1backup.js";
+import { BACKUP_IDS, BACKUP_IDS_SLOTS, bkCrc } from "../fm1backup.js";
 
 const CONV_MAGICS = { 0x534B4634: "SKF4", 0x534B4633: "SKF3", 0x534B4632: "SKF2", 0x534B4631: "SKF1", 0x46554E41: "FUNA" };
 for (let v = 1; v <= 9; v++) CONV_MAGICS[0x46554E30 + v] = `FUN${v}`;
@@ -29,7 +29,7 @@ export function convKind(id, b) {
     return Object.keys(v).sort().map((k) => `${v[k]} ${k}`).join(", ") || "none used";
   }
   if (id === 8) return "FM6 bank (1.0-1.0.2)";
-  return id === 9 ? "FM6 patches" : "unknown";
+  return id === 9 ? "FM6 patches" : id >= 10 && id <= 13 ? "preset slots" : "unknown";
 }
 const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const convBase64 = (bytes) => { let s = ""; for (const x of bytes) s += String.fromCharCode(x); return btoa(s); };
@@ -45,20 +45,22 @@ export async function loadConverter(src) {
       const input = new Map(archive.objects.map((o) => [o.id, o]));
       const bytesOf = (id) => input.get(id)?.bytes || new Uint8Array(0);
       const rc = new Map();
+      const slots = archive.objects.length === BACKUP_IDS_SLOTS.length;   // (seq build: its presets, 9..13, as they are)
+      const asIs = (id) => slots && id >= 9 && id <= 13;
       x.conv_reset();
       x.conv_source(archive.objects.length < BACKUP_IDS.length ? 1 : 0);
       for (const id of [...archive.objects.slice(2).map((o) => o.id), 1, 0]) {   // (restoreBackup's order: the music last)
         const b = bytesOf(id);
-        if (id >= 32 || !b.length) continue;
+        if (id >= 32 || !b.length || asIs(id)) continue;
         buf().set(b);
         rc.set(id, x.conv_put(id, b.length));
       }
       x.conv_fix();
       const objects = [], report = [], writeBack = [];
-      for (const id of BACKUP_IDS) {
+      for (const id of slots ? BACKUP_IDS_SLOTS : BACKUP_IDS) {
         const was = bytesOf(id);
         let now = was, what = "kept";
-        if (id < 32) {
+        if (id < 32 && !asIs(id)) {
           const conv = buf().slice(0, x.conv_get(id));
           const left = !!x.conv_needs(id, conv.length);   // (still a format of before: no pattern was free for its steps)
           buf().set(was);
