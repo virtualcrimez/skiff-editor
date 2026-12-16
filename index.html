@@ -835,7 +835,12 @@ class Reader {
   b() { if (this.i >= this.a.length) throw new Error("short reply"); return this.a[this.i++]; }
   v() { const lo = this.b(); return v14dec(lo, this.b()); }
   s() { let s = ""; for (;;) { const c = this.b(); if (!c) return s; s += String.fromCharCode(c); } }
+  slot() { const x = this.b(); if (x < 127) return x; const lo = this.b(); return lo | this.b() << 7; }   /* (seq build) slotEnc's */
 }
+/* (seq build) a preset slot on the wire: a byte, from 127 on 127 and its low and high 7 bits */
+const slotEnc = (k) => (k < 127 ? [k & 127] : [127, k & 127, k >> 7]);
+/* its place in its type, 0..15: every type's first 8 in turn (0..111), then every type's 9..16 (112..) */
+const slotPos = (k) => k % 8 + (k >= 112 ? 8 : 0);
 
 const parse = {
   [CMD.INFO](a) {
@@ -891,7 +896,7 @@ const parse = {
         o.pe0 = trailer[r + 4] | trailer[r + 5] << 7;
         r += 6;
       }
-      if (trailer[r] === 0x5A && trailer[r + 1] === 1) { o.typed = trailer[r + 2]; r += 3; }   /* (seq build) the user presets: slots an engine has (8; 0: 32 for all) */
+      if (trailer[r] === 0x5A && trailer[r + 1] === 1) { o.typed = trailer[r + 2]; r += 3; }   /* (seq build) the user presets: slots an engine has (16, of before 8; 0: 32 for all) */
       if (trailer[r] === 0x58 && trailer[r + 1] === 1) { o.song2 = trailer[r + 2] & 127; r += 3; }   /* (2.0) the song's */
       if (trailer[r] === 0x59 && trailer[r + 1] === 1) o.cast = trailer[r + 2] & 127;   /* (Skiff Studio) the cast, last */
     }
@@ -929,7 +934,7 @@ const parse = {
     const o = { engine: r.b(), preset: r.b(), p: [], g: [] };
     for (let i = 0; i < info.pcount; i++) o.p.push(r.v());
     for (let i = 0; i < info.gcount; i++) o.g.push(r.v());
-    o.slot = info.typed && r.i < a.length ? r.b() - 1 : -1;   /* (seq build) the preset slot the sound is on, -1 none */
+    o.slot = info.typed && r.i < a.length ? r.slot() - 1 : -1;   /* (seq build) the preset slot the sound is on, -1 none */
     return o;
   },
   [CMD.DESC](a) {
@@ -1060,14 +1065,14 @@ const parse = {
   },
   [CMD.UP_LIST](a) {
     const r = new Reader(a);
-    const o = { start: r.b(), count: r.b(), total: r.b(), slots: [] };
+    const o = { start: r.slot(), count: r.b(), total: r.slot(), slots: [] };
     for (let i = 0; i < o.count; i++) o.slots.push({ slot: o.start + i, used: r.b(), engine: r.b(), name: r.s() });
     return o;
   },
   /* needs P_COUNT from INFO */
   [CMD.UP_GET](a, info) {
     const r = new Reader(a);
-    const o = { slot: r.b(), used: r.b(), engine: r.b(), name: r.s(), p: [], pattern: [] };
+    const o = { slot: r.slot(), used: r.b(), engine: r.b(), name: r.s(), p: [], pattern: [] };
     for (let i = 0; i < info.pcount; i++) o.p.push(r.v());
     for (let i = 0; i < UP.PAT; i++) o.pattern.push([r.b(), r.b()]);
     o.grid = null;                                   /* v5: kind 1 = a drum grid (the pairs its low 7 bits), 16 x hi */
@@ -1077,10 +1082,10 @@ const parse = {
     }
     return o;
   },
-  [CMD.UP_PUT](a) { return parse[CMD.SMP_BEGIN](a); },
-  [CMD.UP_STORE](a) { return parse[CMD.SMP_BEGIN](a); },
-  [CMD.UP_LOAD](a) { return parse[CMD.SMP_BEGIN](a); },
-  [CMD.UP_ERASE](a) { return parse[CMD.SMP_BEGIN](a); },
+  [CMD.UP_PUT](a) { const r = new Reader(a); return { slot: r.slot(), rc: r.b() }; },
+  [CMD.UP_STORE](a) { return parse[CMD.UP_PUT](a); },
+  [CMD.UP_LOAD](a) { return parse[CMD.UP_PUT](a); },
+  [CMD.UP_ERASE](a) { return parse[CMD.UP_PUT](a); },
   [CMD.WATCH](a) { return { on: new Reader(a).b() }; },
   [CMD.CHANGED](a) { return parse[CMD.GET](a); },
   [CMD.RELOAD](a) { const r = new Reader(a); return { engine: r.b(), preset: r.b(), track: r.i < a.length ? r.b() : 0 }; },
@@ -1110,8 +1115,11 @@ const parse = {
   [CMD.TRACK_CHANGED](a) { return parse[CMD.TRACK_PARAM](a); },
   /* FM6 patches: target 0 a track, 1 the bank (retired in 1.0.3: rc 3), 2 a factory patch, 3 a user preset's patch
      (INFO fm6.caps bit 1); packed: the 128-byte record */
-  [CMD.FM6_GET](a) { return { target: a[0], index: a[1], rc: a[2], packed: a[2] ? null : a.slice(3, 3 + 128) }; },
-  [CMD.FM6_PUT](a) { return { target: a[0], index: a[1], rc: a[2] }; },
+  [CMD.FM6_GET](a) {                               /* (a user preset's: its slot, slotEnc's) */
+    const r = new Reader(a), target = r.b(), index = target === 3 ? r.slot() : r.b(), rc = r.b();
+    return { target, index, rc, packed: rc ? null : a.slice(r.i, r.i + 128) };
+  },
+  [CMD.FM6_PUT](a) { const { target, index, rc } = parse[CMD.FM6_GET](a); return { target, index, rc }; },
   [CMD.FM6_LIST](a) {
     const r = new Reader(a), o = { factory: r.b(), bank: r.b(), slots: [] };
     for (let i = 0; i < o.factory + o.bank; i++) { const used = r.b(); o.slots.push({ used: !!used, name: r.s() }); }
@@ -1177,17 +1185,17 @@ const req = {
   /* (#21) the slot's sounds' mix; mix: [[LEVEL, REV, DLY] (0..127)] per sound sets it (the sounds past it: as uploaded) */
   smpMix: (s, mix) => [CMD.SMP_MIX, mix ? [s & 0x7F, ...[0, 1, 2].flatMap((w) => Array.from({ length: 16 },
     (_, i) => (i < mix.length ? mix[i][w] : [127, 0, 0][w]) & 0x7F))] : [s & 0x7F]],
-  upList: (start, count) => [CMD.UP_LIST, [start & 0x7F, Math.max(1, Math.min(UP.LIST_MAX, count | 0))]],
-  upGet: (s) => [CMD.UP_GET, [s & 0x7F]],
+  upList: (start, count) => [CMD.UP_LIST, [...slotEnc(start), Math.max(1, Math.min(UP.LIST_MAX, count | 0))]],
+  upGet: (s) => [CMD.UP_GET, slotEnc(s)],
   /* patch: {engine, name, p: P_COUNT values, pattern: 16 x [note, flags] or grid: 16 x [hit, acc] (v5: kind 1)} */
-  upPut: (s, pt) => [CMD.UP_PUT, [s & 0x7F, pt.engine & 0x7F, ...strEnc(upName(pt.name)), ...pt.p.flatMap((v) => v14enc(v ?? 0)),
+  upPut: (s, pt) => [CMD.UP_PUT, [...slotEnc(s), pt.engine & 0x7F, ...strEnc(upName(pt.name)), ...pt.p.flatMap((v) => v14enc(v ?? 0)),
     ...(pt.grid
       ? [...Array.from({ length: UP.PAT }, (_, i) => hitsEnc(...(pt.grid[i] || [0, 0])).slice(0, 2)).flat(), 1,
          ...Array.from({ length: UP.PAT }, (_, i) => hitsEnc(...(pt.grid[i] || [0, 0]))[2])]
       : Array.from({ length: UP.PAT }, (_, i) => { const x = (pt.pattern || [])[i] || [0, 0]; return [x[0] & 0x7F, x[1] & 7]; }).flat())]],
-  upStore: (s, name) => [CMD.UP_STORE, [s & 0x7F, ...strEnc(name ? upName(name) : "")]],   /* "": the device names it ("ANALOG 07") */
-  upLoad: (s) => [CMD.UP_LOAD, [s & 0x7F]],
-  upErase: (s) => [CMD.UP_ERASE, [s & 0x7F]],
+  upStore: (s, name) => [CMD.UP_STORE, [...slotEnc(s), ...strEnc(name ? upName(name) : "")]],   /* "": the device names it ("ANALOG 07") */
+  upLoad: (s) => [CMD.UP_LOAD, slotEnc(s)],
+  upErase: (s) => [CMD.UP_ERASE, slotEnc(s)],
   /* on: 1 = pushes; 3 = also TRACK_CHANGED (v4 firmware answers 3, older firmware 1) */
   watch: (on) => [CMD.WATCH, [on === 3 ? 3 : on ? 1 : 0]],
   ping: () => [CMD.PING, []],
@@ -1199,8 +1207,8 @@ const req = {
   /* v4: get (v == null) or set parameter id (P_*) of track tr, clamped as SET */
   trackParam: (tr, id, v) => [CMD.TRACK_PARAM, [(tr & 63) | (id >> 7 & 1) << 6, id & 0x7F, ...(v == null ? [] : v14enc(v))]],
   /* FM6 patches (firmware with info.fm6) */
-  fm6Get: (target, i) => [CMD.FM6_GET, [target & 0x7F, i & 0x7F]],
-  fm6Put: (target, i, packed) => [CMD.FM6_PUT, [target & 0x7F, i & 0x7F, ...packed.map((x) => x & 0x7F)]],
+  fm6Get: (target, i) => [CMD.FM6_GET, [target & 0x7F, ...(target === 3 ? slotEnc(i) : [i & 0x7F])]],
+  fm6Put: (target, i, packed) => [CMD.FM6_PUT, [target & 0x7F, ...(target === 3 ? slotEnc(i) : [i & 0x7F]), ...packed.map((x) => x & 0x7F)]],
   fm6List: () => [CMD.FM6_LIST, []],
   fm6Erase: (i) => [CMD.FM6_ERASE, [i & 0x7F]],
   menuDesc: (i) => [CMD.MENU_DESC, [i & 0x7F]],
@@ -1247,10 +1255,11 @@ function replyMatches(cmd, args, a) {
     case CMD.SMP_BEGIN: case CMD.SMP_END: case CMD.SMP_ERASE: case CMD.SMP_MIX: return a[0] === args[0];
     case CMD.SMP_WRITE: return a[0] === args[0] && a[1] === args[1] && a[2] === args[2] && a[3] === args[3];
     case CMD.SONG: return a[0] === args[0];
-    case CMD.FM6_GET: case CMD.FM6_PUT: return a[0] === args[0] && a[1] === args[1];
+    case CMD.FM6_GET: case CMD.FM6_PUT: return a[0] === args[0] && a[1] === args[1] && (a[0] !== 3 || a[1] !== 127 || (a[2] === args[2] && a[3] === args[3]));
     case CMD.FM6_ERASE: return a[0] === args[0];
     case CMD.PROJECT: return a[0] === args[0] && a[1] === args[1];
     case CMD.UP_LIST: case CMD.UP_GET: case CMD.UP_PUT: case CMD.UP_STORE: case CMD.UP_LOAD: case CMD.UP_ERASE:
+      return a[0] === args[0] && (a[0] !== 127 || (a[1] === args[1] && a[2] === args[2]));
     case CMD.TRACK_MIX: case CMD.TRACK_DUMP: return a[0] === args[0];
     case CMD.WATCH: return (a[0] & 1) === (args[0] & 1);   /* bit 1: v4 firmware only */
     case CMD.TRACK_STEP: case CMD.TRACK_PARAM: return a[0] === args[0] && a[1] === args[1];
@@ -1688,13 +1697,13 @@ function rootFromName(name) {
   return Math.max(0, Math.min(127, n));
 }
 
-/* zones: [{s: Int16Array (22050 Hz), root, lo?, hi?}] -> {hdr (480 B), data, zones} (sampleio.user_slot) */
+/* zones: [{s: Int16Array (22050 Hz), root, lo?, hi?, loop?}] -> {hdr (480 B), data, zones} (sampleio.user_slot) */
 function buildSlot(name, zonesIn) {
   const zones = [], parts = [];
   let len = 0;
   for (const z of zonesIn) {
-    const e = imaEncode(z.s, 0);
-    zones.push({ off: len, n: z.s.length, ls: 0, le: z.s.length - 1, root: z.root, lo: z.lo ?? null, hi: z.hi ?? null, pred: e.pred, idx: e.idx,
+    const lp = z.loop || null, e = imaEncode(z.s, lp ? lp[0] : 0);   /* ((seq build) loop: [first, last] sample; none: it plays once) */
+    zones.push({ off: len, n: z.s.length, ls: lp ? lp[0] : 0, le: lp ? lp[1] : z.s.length - 1, looped: lp ? 1 : 0, root: z.root, lo: z.lo ?? null, hi: z.hi ?? null, pred: e.pred, idx: e.idx,
       mix: z.mix });                                 /* ((#21) its LEVEL, REV, DLY: in the slot's order after the sort) */
     parts.push(e.data);
     len += e.data.length;
@@ -1725,7 +1734,7 @@ function buildSlot(name, zonesIn) {
     [z.off, z.n, z.ls, z.le, rate].forEach((x, k) => v.setUint32(b + k * 4, x >>> 0, true));
     v.setInt16(b + 20, z.root * 16, true);
     v.setInt16(b + 22, z.pred, true);
-    hdr[b + 24] = z.idx; hdr[b + 25] = z.lo; hdr[b + 26] = z.hi; hdr[b + 27] = 0;
+    hdr[b + 24] = z.idx; hdr[b + 25] = z.lo; hdr[b + 26] = z.hi; hdr[b + 27] = z.looped;
   });
   return { hdr, data, zones };
 }
@@ -1922,7 +1931,7 @@ function readLibraryFile(obj, ctx) {
 
 /* device side; rq(r, opt) -> reply args (Link.request), info from INFO */
 const FLASH_OPT = { timeout: 2500, retries: 0 };
-const sndSlot = ([s0, s1]) => s0 - 64 + (s1 & 1) * 64;   /* LIST2's user sound <-> its slot */
+const sndSlot = ([s0, s1]) => s0 - 64 + (s1 & 3) * 64;   /* LIST2's user sound <-> its slot */
 const slotSnd = (slot) => [64 + (slot & 63), slot >> 6];
 const presetPatches = (info) => !!(info && info.fm6 && info.fm6.caps & 2);   /* user presets carry FM6 patches (1.0.3) */
 const bank = {
@@ -2504,7 +2513,7 @@ function makeMockDevice(opt = {}) {
         /* (Skiff phase 9) more for every engine (src/eng_*.c) */
         P("TRI BASS", [0, 1, 64, 0, 0, 0, 0, 100], [0, 60, 90, 20], 1),
         P("CHIP BELL", [2, 0, 20, 0, 30, 0, 0, 110], [0, 70, 0, 50])] },
-    { name: "SAMPLE", titles: ["SET", "TONE"], edit: [E("SET", ["PIANO", "PIANO", "FLUTE", "SAX", "PIANO", "USR1", "USR2", "USR3"], 0), D("PITCH", F.SEMI, -24, 24, 0), D("BITS", F.INT, 0, 127, 0),
+    { name: "SAMPLE", titles: ["SET", "TONE"], edit: [E("SET", ["PIANO", "PIANO", "FLUTE", "SAX", "PIANO", "USR1", "USR2", "USR3", "USR4"], 0), D("PITCH", F.SEMI, -24, 24, 0), D("BITS", F.INT, 0, 127, 0),
         E("LOOP", NONOFF, 1), D("CUTOFF", F.INT, 0, 127, 127), NONE, D("DRIVE", F.PCT, 0, 127, 0), NONE],
       presets: [P("PIANO", [0, 0, 0, 1, 127, 0, 0, 0], [0, 127, 127, 70]), P("PIANO", [0, 0, 0, 1, 127, 0, 0, 0], [0, 127, 127, 70]),
         P("FLUTE", [2, 0, 0, 1, 127, 0, 0, 0], [12, 80, 120, 60]), P("SAX", [3, 0, 0, 1, 127, 0, 0, 0], [12, 80, 120, 60]),
@@ -2548,7 +2557,7 @@ function makeMockDevice(opt = {}) {
         /* (Skiff phase 9) more for every engine (src/eng_*.c) */
         P("PEDAL BASS", [14, 4, 0, -4, 0, 20, 10, 0], [0, 64, 127, 30], 1),
         P("CLARINET", [9, 0, 2, -5, 0, 0, 14, 1], [24, 64, 120, 45], 1, 0, [[13, 8], [9, 89], [12, 70]])] },
-    { name: "GRAIN", titles: ["GRAIN", "SPRAY"], edit: [E("SOURCE", ["PIANO", "PIANO", "FLUTE", "SAX", "PIANO", "USR1", "USR2", "USR3"], 0),
+    { name: "GRAIN", titles: ["GRAIN", "SPRAY"], edit: [E("SOURCE", ["PIANO", "PIANO", "FLUTE", "SAX", "PIANO", "USR1", "USR2", "USR3", "USR4"], 0),
         D("POS", F.PCT, 0, 127, 32), D("SIZE", F.PCT, 0, 127, 80), D("DENSITY", F.PCT, 0, 127, 80),
         D("PITCH", F.SEMI, -24, 24, 0), D("SPREAD", F.PCT, 0, 127, 30), D("RANDOM", F.PCT, 0, 127, 10), D("TONE", F.PCT, 0, 127, 127)],
       presets: [P("CLOUD PAD", [2, 50, 92, 88, 0, 40, 14, 100], [70, 90, 120, 90], 0, 5), P("GLITCH", [3, 64, 24, 112, 0, 100, 90, 127], [0, 70, 100, 30], 0, 4),
@@ -2572,7 +2581,7 @@ function makeMockDevice(opt = {}) {
         /* (Skiff phase 9) more for every engine (src/eng_*.c) */
         P("UPRIGHT", [1, 60, 60, 90, 20, 127, 0, 60], [0, 100, 127, 40], 1)] },
     { name: "DRUM", titles: ["KIT", "HIT"], edit: [E("KIT", ["STD", "66", "10", "77", "80", "10", "66", "55", "77", "DEEP", "TIGHT", "PERC",
-        "USR1", "USR2", "USR3"], 0), D("PITCH", F.ST16, 0, 127, 64),   /* ((2.0, #35) USR1..3: a user sample slot as the kit) */
+        "USR1", "USR2", "USR3", "USR4"], 0), D("PITCH", F.ST16, 0, 127, 64),   /* ((2.0, #35) USR1..4: a user sample slot as the kit) */
         D("TONE", F.PCT, 0, 127, 64), D("DECAY", F.PCT, 0, 127, 64), D("SNAP", F.PCT, 0, 127, 64), D("ACCENT", F.PCT, 0, 127, 100),
         E("KICK", ["PUNCH", "ROUND"], 0), D("DRIVE", F.PCT, 0, 127, 0)],
       presets: [P("DRUM KIT", [0, 64, 70, 64, 64, 100, 0, 0], [0, 100, 127, 100], 0, 12),
@@ -2617,7 +2626,7 @@ function makeMockDevice(opt = {}) {
         /* (Skiff phase 9) more for every engine (src/eng_*.c) */
         P("PICK BASS", [0, 2, 12, 0, 16, 2, 0, 7], [0, 0, 127, 0], 1),
         P("GROWL BASS", [0, 5, 8, 0, 20, 0, 8, 3], [0, 0, 127, 0], 1, 0, [[14, 36], [9, 80], [95, 2]])] },
-    { name: "SLICE", titles: ["SLICE", "PLAYBACK"], edit: [E("SOURCE", ["BREAK", "USR1", "USR2", "USR3", "PIANO", "FUNK"], 0),
+    { name: "SLICE", titles: ["SLICE", "PLAYBACK"], edit: [E("SOURCE", ["BREAK", "USR1", "USR2", "USR3", "PIANO", "FUNK", "USR4"], 0),
         E("DIV", ["4", "8", "16", "32", "AUTO", "MAN"], 2), D("START", F.INT, 0, 31, 0), D("PITCH", F.SEMI, -24, 24, 0),
         E("MODE", ["ONE", "GATE", "LOOP"], 0), E("RVRS", ["OFF", "ON"], 0), D("DECAY", F.TIME, 0, 127, 127), D("CUTOFF", F.INT, 0, 127, 127)],
       presets: [P("CHOP", [0, 2, 0, 0, 0, 0, 127, 127], [0, 127, 127, 30], 0, 9), P("STUTTER", [0, 1, 0, 0, 1, 0, 90, 110], [0, 127, 127, 12], 0, 10),
@@ -2713,9 +2722,9 @@ function makeMockDevice(opt = {}) {
                                                      LIST2 says them: 0 none; an engine + 1, its preset; 64 + a user slot) */
     cur: new Array(NTRK).fill(0), pid: [1, 0, 0, 3, 0, 0], staged: new Array(NTRK).fill(127), song: 0,
     scenes: new Array(16).fill(null), sceneLast: -1, launch: 0, muteArm: new Array(NTRK).fill(0),
-    smp: [0, 1, 2].map(() => ({ flash: new Uint8Array(SMP.SLOT_SIZE).fill(0xFF), zones: 0, name: "", len: 0, next: SMP.DATA_OFF,
+    smp: [0, 1, 2, 3].map(() => ({ flash: new Uint8Array(SMP.SLOT_SIZE).fill(0xFF), zones: 0, name: "", len: 0, next: SMP.DATA_OFF,
       mix: SMP.MIX0() })),                            /* ((#21) LEVEL x 16, REV x 16, DLY x 16) */
-    bank: new Array(opt.typed ? 112 : opt.slots || 32).fill(null),     /* user presets: {engine, name, p, pattern, grid, fm6 (FM6: its patch)} */
+    bank: new Array(opt.typed ? 224 : opt.slots || 32).fill(null),     /* user presets: {engine, name, p, pattern, grid, fm6 (FM6: its patch)} */
     uiCaps: opt.legacy || opt.v3 || opt.v5 ? 0 : opt.uiCaps ?? 25,   /* ((Skiff #27) 16: COLORS) */
     custom: { flags: 0, look: 0, c: new Array(11).fill(0), preview: null },   /* ((Skiff #27) THEME CUSTOM's set) */
     palette: 0, font: 0, monitor: 0, filter: 0, bankSig: 0,
@@ -2798,9 +2807,10 @@ function makeMockDevice(opt = {}) {
     const p = st.p.map((x, i) => (i < P_E0 && !trackOwn(i, P_E0) ? TP[i].def : x));
     fm4Apply(FM4.presetValues(p, k, P_E0));
   }
-  /* (seq build, opt.typed) 8 slots for every engine (none for DIGITAL), INIT until saved; a track's user: its slot + 1 */
-  const slotEng = (k) => (k < 8 ? 0 : (k >> 3) + 1), slotBase = (e) => (e ? e - 1 : 0) * 8;
-  const slotFree = (e) => { const i = st.bank.slice(slotBase(e), slotBase(e) + 8).findIndex((x) => !x); return i < 0 ? 0 : slotBase(e) + i + 1; };
+  /* (seq build, opt.typed) 16 slots for every engine (none for DIGITAL), INIT until saved; a track's user: its slot + 1 */
+  const RETIRED = ["PIANO", "FLUTE", "SAX", "BREAK", "FUNK"];   /* (no built-in samples: their values are USR1's) */
+  const slotEng = (k) => (k % 112 < 8 ? 0 : (k % 112 >> 3) + 1), slotBase = (e) => (e ? e - 1 : 0) * 8;
+  const slotFree = (e) => st.bank.findIndex((x, i) => !x && slotEng(i) === e) + 1;
   const initSound = (e) => ({ engine: e, name: "INIT", p: Array.from({ length: P_COUNT }, (_, i) => (i < P_E0 ? TP[i].def
     : e === FM6_E && i === P_E0 + 7 ? FM6_OWN : ENG[e].edit[i - P_E0].def)), pattern: patternFromSteps([]), grid: null, fm6: e === FM6_E ? FM6.INIT_PK.slice() : null });
   const slotSound = (k) => st.bank[k] || (opt.typed && k < st.bank.length ? initSound(slotEng(k)) : null);
@@ -2900,7 +2910,7 @@ function makeMockDevice(opt = {}) {
     const [s0, s1] = s, light = k >= 4 && ["GRAIN", "PHYS"].includes((ENG[s0 >= 64 ? (slotSound(sndSlot(s)) || {}).engine : s0 - 1] || {}).name);
     if (s0 && (!st.lists[k][e][0] || light || (s0 < 64 ? !ENG[s0 - 1] || ENG[s0 - 1].name === "-" || s1 >= ENG[s0 - 1].presets.length
       : sndSlot(s) >= st.bank.length || !slotSound(sndSlot(s))))) return 1;
-    st.snds[k][e] = [s0, s0 >= 64 ? (opt.typed ? s1 & 1 : 0) : s1];          /* (a user sound's second byte: 0, as kept) */
+    st.snds[k][e] = [s0, s0 >= 64 ? (opt.typed ? s1 & 3 : 0) : s1];          /* (a user sound's second byte: 0, as kept) */
     return 0;
   };
   const muteTo = (k, m) => {
@@ -2926,7 +2936,7 @@ function makeMockDevice(opt = {}) {
       if (kitOn()) [0x4B, 1, 8].forEach(b);                    /* (Skiff W3) */
       if (projOn()) [0x57, 1, songOn() ? (tiesOn() ? 127 : 63) : 3].forEach(b);   /* ((#21) 32: SMP_MIX, with the song's; (2.0) 64 the ties) */
       if (projOn()) [0x49, 1, P_COUNT & 127, P_COUNT >> 7, P_E0 & 127, P_E0 >> 7].forEach(b);   /* ((Skiff 1.3) wide ids) */
-      if (opt.typed && projOn()) [0x5A, 1, 8].forEach(b);
+      if (opt.typed && projOn()) [0x5A, 1, 16].forEach(b);
       if (song2On()) [0x58, 1, sndM() ? 3 : 1].forEach(b);     /* ((2.0) LIST2, NEW, COPY+, CHAIN, ONCE, EMPTY, UNUSED;
                                                                    (#30) bit 1 the entries' sounds) */
     };
@@ -2940,7 +2950,9 @@ function makeMockDevice(opt = {}) {
       [st.uiCaps, palCur(), st.uiCaps & 2 ? st.font : 127, st.uiCaps & 4 ? st.monitor : 127, st.uiCaps & 8 ? st.filter : 127].forEach(b);
       for (const n of [sig, st.bankSig]) for (let i = 0; i < 4; i++) b(n >>> (i * 7));
     };
-    const NB = st.bank.length;
+    const NB = st.bank.length, bs = (k) => slotEnc(k).forEach(b);
+    if (cmd >= CMD.UP_LIST && cmd <= CMD.UP_ERASE && a[0] === 127) a = [new Reader(a).slot(), ...a.slice(3)];   /* (slotEnc's: a[0] the slot) */
+    if ((cmd === CMD.FM6_GET || cmd === CMD.FM6_PUT) && a[0] === 3 && a[1] === 127) a = [3, new Reader(a.slice(1)).slot(), ...a.slice(4)];
     /* ((Skiff #27) THEME: CUSTOM last while a set is stored, in use: the look in st.palette, as menu_items.c) */
     const palNames = () => st.custom.flags & 1 ? [...st.palettes, "CUSTOM"] : st.palettes;
     const palCur = () => st.custom.flags & 2 ? st.palettes.length : st.palette;
@@ -2951,14 +2963,14 @@ function makeMockDevice(opt = {}) {
       case CMD.UP_LIST: {
         if (a.length < 2) return null;
         const start = a[0], n = Math.max(0, Math.min(a[1], UP.LIST_MAX, NB - start));
-        b(start); b(n); b(NB);
+        bs(start); b(n); bs(NB);
         for (let i = start; i < start + n; i++) { const u = st.bank[i]; b(u ? 1 : 0); b(u ? u.engine : opt.typed ? slotEng(i) : 0); s(u ? u.name : ""); }
         break;
       }
       case CMD.UP_GET: {
         if (a.length < 1 || a[0] >= NB) return null;
         const u = slotSound(a[0]);
-        b(a[0]); b(u ? 1 : 0); b(u ? u.engine : 0); s(u ? u.name : "");
+        bs(a[0]); b(u ? 1 : 0); b(u ? u.engine : 0); s(u ? u.name : "");
         for (let i = 0; i < P_COUNT; i++) v(u ? u.p[i] : 0);
         if (u && u.grid) {                          /* kind 1: the grid's low 7 bits, then its bit 7s */
           for (let i = 0; i < UP.PAT; i++) { const x = hitsEnc(...u.grid[i]); b(x[0]); b(x[1]); }
@@ -2994,16 +3006,16 @@ function makeMockDevice(opt = {}) {
             st.engine = saved;
           }
         } catch (e) { rc = 1; }
-        b(a[0]); b(rc);
+        bs(a[0]); b(rc);
         break;
       }
       case CMD.UP_STORE: {
         if (a.length < 2) return null;
         const name = new Reader(a.slice(1)).s();
         const rc = a[0] >= NB || name.length > UP.NAME_MAX ? 1 : opt.typed && slotEng(a[0]) !== st.engine ? 2 : 0;
-        if (!rc && opt.typed) { st.bank[a[0]] = snapshot(name || `${ENG[st.engine].name} ${a[0] % 8 + 1}`); st.tracks[st.sel].user = a[0] + 1; }
+        if (!rc && opt.typed) { st.bank[a[0]] = snapshot(name || `${ENG[st.engine].name} ${slotPos(a[0]) + 1}`); st.tracks[st.sel].user = a[0] + 1; }
         else if (!rc) st.bank[a[0]] = snapshot(name || `${ENG[st.engine].name} ${String(a[0] + 1).padStart(2, "0")}`);   /* (FM6: its patch) */
-        b(a[0]); b(rc);
+        bs(a[0]); b(rc);
         break;
       }
       case CMD.UP_LOAD: {
@@ -3021,13 +3033,13 @@ function makeMockDevice(opt = {}) {
             fm6Adopt(t);
           }
         }
-        b(a[0]); b(u ? 0 : 1);
+        bs(a[0]); b(u ? 0 : 1);
         break;
       }
       case CMD.UP_ERASE:
         if (a.length < 1) return null;
         if (a[0] < NB) { st.bank[a[0]] = null; st.favorites[ENG.length][a[0]] = false; }
-        b(a[0]); b(a[0] < NB ? 0 : 1);
+        bs(a[0]); b(a[0] < NB ? 0 : 1);
         break;
       case CMD.WATCH:
         if (a.length < 1) return null;
@@ -3253,7 +3265,7 @@ function makeMockDevice(opt = {}) {
       }
       case CMD.DUMP:
         b(st.engine); b(st.preset); st.p.forEach(v); st.g.forEach(v);
-        if (opt.typed) b(st.tracks[st.sel].user || 0);
+        if (opt.typed) bs(st.tracks[st.sel].user || 0);
         break;
       case CMD.TRACK:
         if (a.length >= 1 && a[0] < NTRK) st.sel = a[0];
@@ -3296,7 +3308,8 @@ function makeMockDevice(opt = {}) {
         const d = desc(...wid(a[0], a[1]));
         if (!d) return null;
         b(a[0]); b(a[1]); b(d.fmt); v(d.min); v(d.max); v(d.def); s(d.label); s(d.unit || "");
-        if (d.fmt === F.ENUM && d.names) for (let i = 0; i <= d.max - d.min && i < 24; i++) s(d.names[i]);
+        if (d.fmt === F.ENUM && d.names) for (let i = 0; i <= d.max - d.min && i < 24; i++)
+          s(opt.typed && d.names.includes("USR4") && RETIRED.includes(d.names[i]) && d.label !== "KIT" ? "USR1" : d.names[i]);
         break;
       }
       case CMD.STEP_GET: case CMD.STEP_SET: {
@@ -3324,7 +3337,7 @@ function makeMockDevice(opt = {}) {
             else if (a[0] === 3 && a[1] < NB) { pk = fm6User(a[1]) ? st.bank[a[1]].fm6 : null; rc = pk ? 0 : 2; }
             else rc = 1;
           }
-          b(a[0] ?? 127); b(a[1] ?? 127); b(rc);
+          b(a[0] ?? 127); if (a[0] === 3 && a.length > 1) bs(a[1]); else b(a[1] ?? 127); b(rc);
           if (!rc) pk.forEach(b);
         } else {
           let rc = a.length !== 2 + 128 ? 1 : 0;
@@ -3333,7 +3346,7 @@ function makeMockDevice(opt = {}) {
           else if (!rc && a[0] === 1) rc = 3;
           else if (!rc && a[0] === 3 && fm6User(a[1])) st.bank[a[1]].fm6 = pk;
           else rc = 1;
-          b(a[0] ?? 127); b(a[1] ?? 127); b(rc);
+          b(a[0] ?? 127); if (a[0] === 3 && a.length > 1) bs(a[1]); else b(a[1] ?? 127); b(rc);
         }
         break;
       }
@@ -3394,7 +3407,7 @@ function makeMockDevice(opt = {}) {
         break;
       /* user sample slots: the header is checked like the firmware's ed_smp_end() */
       case CMD.SMP_BEGIN: case CMD.SMP_ERASE: {
-        if (a.length < 1 || a[0] >= 3) return null;
+        if (a.length < 1 || a[0] >= st.smp.length) return null;
         const u = st.smp[a[0]];
         if (cmd === CMD.SMP_ERASE) u.flash.fill(0xFF); else u.flash.fill(0xFF, 0, 4096);
         u.zones = 0; u.name = ""; u.len = 0; u.next = SMP.DATA_OFF; u.mix = SMP.MIX0();
@@ -3402,7 +3415,7 @@ function makeMockDevice(opt = {}) {
         break;
       }
       case CMD.SMP_WRITE: {
-        if (a.length < 5 || a[0] >= 3) return null;
+        if (a.length < 5 || a[0] >= st.smp.length) return null;
         const u = st.smp[a[0]], off = a[1] | (a[2] << 7) | (a[3] << 14), dat = unpack7(a.slice(4));
         let rc = 0;
         if (off < SMP.DATA_OFF || (off & 0xFF) || !dat.length || off + dat.length > SMP.SLOT_SIZE || dat.length > 256) rc = 1;
@@ -3415,7 +3428,7 @@ function makeMockDevice(opt = {}) {
         break;
       }
       case CMD.SMP_END: {
-        if (a.length < 2 || a[0] >= 3) return null;
+        if (a.length < 2 || a[0] >= st.smp.length) return null;
         const u = st.smp[a[0]], hd = unpack7(a.slice(1)), dv = new DataView(hd.buffer);
         let rc = 0;
         if (hd.length < SMP.HDR_LEN || dv.getUint32(0, true) !== 0x504D5346 || dv.getUint16(4, true) !== 1) rc = 2;
@@ -3434,7 +3447,7 @@ function makeMockDevice(opt = {}) {
         break;
       }
       case CMD.SMP_MIX: {                             /* (#21) as editor.c ed_smp_mix */
-        if (!songOn() || a.length < 1 || a[0] >= 3 || (a.length !== 1 && a.length !== 49)) return null;
+        if (!songOn() || a.length < 1 || a[0] >= st.smp.length || (a.length !== 1 && a.length !== 49)) return null;
         const u = st.smp[a[0]];
         const rc = a.length === 49 ? (u.zones ? 0 : 1) : 0;
         if (a.length === 49 && !rc) u.mix = a.slice(1);
@@ -3444,13 +3457,13 @@ function makeMockDevice(opt = {}) {
         break;
       }
       case CMD.SMP_INFO:
-        b(3); b(SMP.SLOT_SIZE / 1024);
+        b(4); b(SMP.SLOT_SIZE / 1024);
         st.smp.forEach((u) => { b(u.zones); s(u.zones ? u.name : ""); b(u.zones ? Math.ceil(u.len / 1024) : 0); });
         break;
       default:
         return null;
     }
-    if ([CMD.UP_PUT, CMD.UP_STORE, CMD.UP_ERASE].includes(cmd) && out[1] === 0) st.bankSig++;
+    if ([CMD.UP_PUT, CMD.UP_STORE, CMD.UP_ERASE].includes(cmd) && out[out.length - 1] === 0) st.bankSig++;
     return frame(cmd, out);
   }
 
@@ -3793,7 +3806,7 @@ const TEXT = {
     smpSound: "音", smpLevel: "レベル %", smpRev: "リバーブ %", smpDly: "ディレイ %",
     smpMixHelp: "本体の音: レベル 100 % は読み込んだままの音量。リバーブとディレイはトラックのセンドに足されます。",
     smpMixTooLong: "設定しました。サンプルがスロットいっぱいのため、電源を切るまでの設定です。",
-    builtinSel: "内蔵の音を読み込む…", builtinBreaks: "ブレイク (SLICE)", builtinKits: "ドラムキット (DRUM の KIT)", builtinDrum: "DRUM ファクトリー", builtinReady: "読み込みました。差し替えてから書き込んでください: ",
+    builtinSel: "内蔵の音を読み込む…", builtinSets: "楽器 (SAMPLE, GRAIN)", builtinBreaks: "ブレイク (SLICE)", builtinKits: "ドラムキット (DRUM の KIT)", builtinDrum: "DRUM ファクトリー", builtinReady: "読み込みました。差し替えてから書き込んでください: ",
     builtinOver: "USR{n} の編集中のファイルを置き換えますか？", wavSave: "WAV 保存",
     smpUse: "T{t} で使う ({e})", smpUsed: "設定しました ",
     smpUseAsk: "USR{n} を T{t} の {e} で鳴らしますか？ 今の音色は置き換わります（本体の SAVE 長押しで元に戻せます）。ステップはそのままです。",
@@ -3810,7 +3823,7 @@ const TEXT = {
     exportPatch: "書き出し", saveToLib: "今の音色をライブラリへ", import: "読み込み", exportLib: "ライブラリを書き出し",
     factoryToLib: "ライブラリへコピー", libEmpty: "ライブラリは空です。「今の音色をライブラリへ」やファクトリープリセットのコピー、本体スロットからの取り込み、ファイルの読み込みで追加できます。",
     noMatch: "該当なし", noLibDB: "（ブラウザに保存できません。再読み込みで消えます）",
-    slotsHelp: "音色の種類ごとにスロットが 8 つあります。保存するまではどれも INIT です。クリックで読込。", slotSave: "保存", slotSaveTo: "保存先", slotReset: "INIT に戻す",
+    slotsHelp: "音色の種類ごとにスロットが 16 あります。保存するまではどれも INIT です。クリックで読込。", slotSave: "保存", slotSaveTo: "保存先", slotReset: "INIT に戻す",
     slotType: "種類", slotWrong: "このスロットに入る音色の種類: ", slotNone: "先に保存してください: ", slotRenamed: "名前を変えました: ", slotIsInit: "INIT に戻しました: ",
     confirmReset: "{n}（{name}）を INIT に戻しますか？ 保存した音色は消えます。", confirmSlotOver: "{n}（{name}）を上書きしますか？",
     bank: "本体のユーザープリセット", bankLoad: "読込", bankStore: "今の音色を保存", bankGet: "ライブラリへ",
@@ -3963,7 +3976,7 @@ const TEXT = {
     smpSound: "Sound", smpLevel: "Level %", smpRev: "Reverb %", smpDly: "Delay %",
     smpMixHelp: "On the device: Level 100 % plays a sound as loaded; Reverb and Delay are added to the track's sends.",
     smpMixTooLong: "Set, but the sample fills the slot: these values last until the power goes off.",
-    builtinSel: "Load a built-in sound…", builtinBreaks: "Breaks (SLICE)", builtinKits: "Drum kits (DRUM, KIT knob)", builtinDrum: "DRUM factory presets", builtinReady: "Loaded. Replace what you like, then upload: ",
+    builtinSel: "Load a built-in sound…", builtinSets: "Instruments (SAMPLE, GRAIN)", builtinBreaks: "Breaks (SLICE)", builtinKits: "Drum kits (DRUM, KIT knob)", builtinDrum: "DRUM factory presets", builtinReady: "Loaded. Replace what you like, then upload: ",
     builtinOver: "Replace the files you have picked for USR{n}?", wavSave: "Save WAV",
     smpUse: "Use on T{t} ({e})", smpUsed: "Set ",
     smpUseAsk: "Play USR{n} on T{t} with {e}? The track's sound is replaced (hold SAVE on the device to undo). Its steps stay.",
@@ -3980,7 +3993,7 @@ const TEXT = {
     exportPatch: "Export", saveToLib: "Save current sound", import: "Import", exportLib: "Export library",
     factoryToLib: "Copy to library", libEmpty: "The library is empty. Add sounds with \"Save current sound\", by copying a factory preset or a device slot, or by importing a file.",
     noMatch: "No match", noLibDB: "(this browser cannot store it: it is gone after a reload)",
-    slotsHelp: "Every sound type has 8 slots. A slot is INIT until you save a sound in it. Click one to load it.", slotSave: "Save", slotSaveTo: "Save to", slotReset: "Reset to INIT",
+    slotsHelp: "Every sound type has 16 slots. A slot is INIT until you save a sound in it. Click one to load it.", slotSave: "Save", slotSaveTo: "Save to", slotReset: "Reset to INIT",
     slotType: "Sound type", slotWrong: "Not stored. That slot only takes this sound type: ", slotNone: "Nothing saved there yet: ", slotRenamed: "Renamed: ", slotIsInit: "INIT again: ",
     confirmReset: "Reset {n} ({name}) to INIT? The saved sound is erased.", confirmSlotOver: "Overwrite {n} ({name})?",
     bank: "User presets on the device", bankLoad: "Load", bankStore: "Store current sound", bankGet: "To library",
@@ -6074,7 +6087,7 @@ $("sqmidifile").addEventListener("change", async (ev) => {
 const NDIV_NAMES = ["1/4", "1/8", "1/16", "1/32", "8T", "16T", "1/2", "1/1", "2BAR", "4BAR"];
 
 /* ---------------------------------------------------------- samples --- */
-const smpDraft = [0, 1, 2].map(() => ({ name: "", files: [], asKit: false, kit: LANES.map(() => null) }));   /* ((#35) kit: a lane's file or null) */
+const smpDraft = [0, 1, 2, 3].map(() => ({ name: "", files: [], asKit: false, kit: LANES.map(() => null) }));   /* ((#35) kit: a lane's file or null) */
 let smpBusy = false;
 const SMP_RC = { 1: "size", 2: "header", 3: "data CRC", 4: "flash", 5: "zones" };
 const kib = (n) => (n / 1024).toFixed(1);
@@ -6348,8 +6361,8 @@ function samplesLeave() {
 /* (seq build) the built-in sounds, as audio to change: SLICE's BREAK and FUNK, the DRUM engine's KITs (STD 80 10 ..: type KIT), the DRUM and DRUM-X factory kits
  * (synthesized on the unit: rendered dry through the firmware's own voices, scripts/render_kits.c, make_builtin.py).
  * Beside this page in builtin/, read when first asked for. One is loaded into a slot's draft: a part replaced, then
- * uploaded to USR1..3. The firmware's own stay as they are */
-let builtin = null;                                  /* index.json: {breaks: [{name, file}], kits: [{name, type, file, lanes}]} */
+ * uploaded to USR1..4. The sets (PIANO FLUTE SAX: the firmware's of before) are files with their notes and, held, their loops */
+let builtin = null;                                  /* index.json: {sets: [{name, files: [{file, root, loop}]}], breaks: [{name, file}], kits: [{name, type, file, lanes}]} */
 let builtinAsked = false;
 async function builtinGet(f) {
   const r = await fetch("builtin/" + f);
@@ -6374,6 +6387,18 @@ async function builtinLoad(k, id) {
   const mine = (what === "kits" ? d.kit : d.files).some((f) => f && !f.builtin);
   if (mine && !confirm(t("builtinOver").replace("{n}", k + 1))) { renderSamples(); return; }
   try {
+    if (what === "sets") {
+      const fs = [];
+      for (const f of it.files) {
+        const raw = Float64Array.from(parseWav(await (await builtinGet(f.file)).arrayBuffer()).x);
+        fs.push({ fname: `${it.name} ${noteName(f.root)}`, raw, a: 0, b: raw.length, s: takeSample(raw, 0, raw.length), root: f.root, loop: f.loop || null, builtin: true });
+      }
+      if (smpBusy || recActive()) return;
+      d.files = fs; d.asKit = false; d.name = it.name.slice(0, 8);
+      sayK("builtinReady", `${it.name} → USR${k + 1}`);
+      renderSamples();
+      return;
+    }
     const w = parseWav(await (await builtinGet(it.file)).arrayBuffer());
     if (smpBusy || recActive()) return;
     const x = resample(w.x, w.sr, SMP.RATE);
@@ -6394,6 +6419,7 @@ function builtinSel(k) {
   if (!builtin) return "";
   const grp = (label, what, f) => el("optgroup", { label }, ...builtin[what].map((x, i) => f(x) ? el("option", { value: `${what}:${i}`, text: x.name }) : null).filter(Boolean));
   const sel = el("select", { class: "builtin", title: t("builtinSel"), disabled: smpBusy || recActive() }, el("option", { value: "", text: t("builtinSel") }),
+    builtin.sets ? grp(t("builtinSets"), "sets", () => true) : "",
     grp(t("builtinBreaks"), "breaks", () => true),
     grp(t("builtinKits"), "kits", (x) => x.type === "KIT"),
     grp(t("builtinDrum"), "kits", (x) => x.type === "DRUM"), grp("DRUM-X", "kits", (x) => x.type === "DRUM-X"));
@@ -6418,19 +6444,20 @@ function wavSave(f) {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-/* the slot played by the selected track: a kit (each sound on one lane's key) by DRUM, KIT USRn; else SLICE, SOURCE USRn */
+/* the slot played by the selected track: a kit (each sound on one lane's key) by DRUM, KIT USRn; files of several notes by SAMPLE, SET USRn; else SLICE, SOURCE USRn */
 const slotIsKit = (u) => !!u.mix && u.mix.keys.length > 0 && u.mix.keys.every(([lo, hi]) => lo === hi && LANE_NOTE.includes(lo));
+const slotEngine = (u) => (slotIsKit(u) ? "DRUM" : u.zones > 1 ? "SAMPLE" : "SLICE");
 async function smpUse(k) {
   const d = dev, u = d && d.smp && d.smp.slots[k];
   if (!u || !u.zones || smpBusy || libBusy) return;
-  const en = slotIsKit(u) ? "DRUM" : "SLICE", ei = d.info.engines.indexOf(en), tr = d.sel ?? 0;
+  const en = slotEngine(u), ei = d.info.engines.indexOf(en), tr = d.sel ?? 0;
   if (ei < 0) return;
-  const had = en === "SLICE" && d.dump && d.dump.engine === ei;   /* (SLICE already: its other values stay) */
+  const had = en !== "DRUM" && d.dump && d.dump.engine === ei;   /* (SLICE already: its other values stay) */
   if (!had && !confirm(t("smpUseAsk").replace("{n}", k + 1).replace("{t}", tr + 1).replace("{e}", en))) return;
   await libOp(async (d2, rqf) => {
     selfLoad(true);
     if (!had) await rqf(req.set(1, gEng(), ei));       /* (the engine's first preset: a kit's knobs at their middle) */
-    await rqf(req.set(0, d2.info.pe0, (en === "DRUM" ? 12 : 1) + k));
+    await rqf(req.set(0, d2.info.pe0, en === "DRUM" ? 12 + k : en === "SAMPLE" ? 5 + k : k < 3 ? 1 + k : 6));
     await afterSoundChange("ready", d2);
     sayK("smpUsed", `T${tr + 1}: ${en} USR${k + 1}`);
   });
@@ -6593,7 +6620,7 @@ function renderSamples() {
     const blk = el("div", { class: "smp", "data-k": k },
       el("div", { class: "head" }, el("b", { text: `USR${k + 1}` }), el("span", { text: status }), bar,
         u.zones ? el("button", { ic: "control_play_f", disabled: smpBusy || recActive(), onclick: () => smpUse(k) },
-          t("smpUse").replace("{t}", (dev.sel ?? 0) + 1).replace("{e}", slotIsKit(u) ? "DRUM" : "SLICE")) : "",
+          t("smpUse").replace("{t}", (dev.sel ?? 0) + 1).replace("{e}", slotEngine(u))) : "",
         el("button", { ic: "symbol_trash", disabled: smpBusy || !u.zones, onclick: () => smpErase(k) }, t("erase"))),
       d.asKit ? el("div", { class: "head" }, el("span", { text: t("smpName") }), name, kitTog, builtinSel(k)) :
       el("div", { class: "head" }, el("span", { text: t("smpName") }), name,
@@ -6659,10 +6686,12 @@ async function smpInfo(d = dev) {
   d.smp = si;
 }
 
+/* (seq build) a file's loop inside its trim (the built-in sets'); cut into: none */
+const fileLoop = (f) => (f.loop && f.a <= f.loop[0] && f.b > f.loop[1] ? f.loop.map((x) => x - f.a) : null);
 async function smpUpload(k, prog) {
   const d = smpDraft[k];
   let built;
-  try { built = buildSlot(d.name, d.asKit ? kitZones(d.kit) : d.files.map((f) => ({ s: f.s, root: f.root, mix: f.mix || MIX0 }))); }
+  try { built = buildSlot(d.name, d.asKit ? kitZones(d.kit) : d.files.map((f) => ({ s: f.s, root: f.root, loop: fileLoop(f), mix: f.mix || MIX0 }))); }
   catch (e) { sayK("smpFail", e.message); return; }
   if (!confirm(t("confirmUpload").replace("{n}", k + 1))) return;
   const { hdr, data } = built;
@@ -7394,10 +7423,10 @@ let libSel = null, bankSel = null;
 let libBusy = false;           /* a library / bank operation is running */
 const newId = () => (self.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const nowIso = () => new Date().toISOString();
-/* (seq build) 8 slots for every engine: "ANALOG 3"; slotSaid: the name of the sound saved there ("" none) */
+/* (seq build) 16 slots for every engine: "ANALOG 3"; slotSaid: the name of the sound saved there ("" none) */
 const typed = () => !!(dev && dev.info && dev.info.typed && dev.bank);
 const slotName = (i) => { const s = typed() && dev.bank.slots[i];
-  return s ? `${dev.info.engines[s.engine]} ${i % dev.info.typed + 1}` : "U" + String(i + 1).padStart(2, "0"); };
+  return s ? `${dev.info.engines[s.engine]} ${slotPos(i) + 1}` : "U" + String(i + 1).padStart(2, "0"); };
 const slotSaid = (i) => { const s = i >= 0 && dev.bank.slots[i]; return s && s.used ? s.name : ""; };
 const slotsOf = (e) => dev.bank.slots.filter((s) => s.engine === e);
 let bankEng = null, bankEngAt = null, libSelAt = null;   /* the type the panel shows; the sound's as it was set */
@@ -7565,7 +7594,7 @@ function renderBank() {
   for (const x of shown) {
     const tr = el("tr", { "data-slot": x.slot, class: [x.slot === bankSel ? "sel" : "", x.used ? "" : "empty"].filter(Boolean).join(" ") || null,
       draggable: x.used ? "true" : null },
-      el("td", { text: ty ? String(x.slot % dev.info.typed + 1) : slotName(x.slot) }), el("td", { text: x.used ? x.name : ty ? "INIT" : t("empty") }),
+      el("td", { text: ty ? String(slotPos(x.slot) + 1) : slotName(x.slot) }), el("td", { text: x.used ? x.name : ty ? "INIT" : t("empty") }),
       el("td", { text: x.used ? engineLabel(dev.info.engines, x.engine) : "" }));
     tr.addEventListener("click", () => { bankSel = x.slot; renderBank(); renderLib(); });
     tr.addEventListener("dblclick", () => { if (x.used || ty) bankLoad(x.slot); });
@@ -7786,14 +7815,14 @@ function bankLoad(slot) {
   });
 }
 $("bkload").addEventListener("click", () => bankLoad(bankSel));
-/* (seq build) the Sound tab's slots: the 8 of the track's type; the one its sound is on is the list's value */
+/* (seq build) the Sound tab's slots: those of the track's type; the one its sound is on is the list's value */
 function renderSlots() {
   if (!typed() || !dev.dump) return;
   $("slotbar").hidden = false;
   $("factlib").hidden = true;
   const l = slotsOf(dev.dump.engine), ps = $("preset"), to = $("slto"), at = dev.dump.slot;
   const sig = JSON.stringify([dev.dump.engine, l.map((s) => [s.slot, s.used, s.name])]);
-  const opts = () => l.map((s) => el("option", { value: s.slot, text: `${s.slot % dev.info.typed + 1}  ${s.used ? s.name : "INIT"}` }));
+  const opts = () => l.map((s) => el("option", { value: s.slot, text: `${slotPos(s.slot) + 1}  ${s.used ? s.name : "INIT"}` }));
   if (ps.dataset.engine !== sig) {
     const was = to.value;
     ps.replaceChildren(...opts());

@@ -19,6 +19,7 @@ const convU32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 2
 /* what an object holds, in a word or two (the report) */
 export function convKind(id, b) {
   if (!b || !b.length) return "empty";
+  if (id >= 40) return "preset slots";
   if (id >= 32) return "samples";
   if (id >= 16) return "patterns";
   if (id === 0 || id <= 5 && id >= 2) return CONV_MAGICS[convU32(b, 0)] || "unknown";
@@ -45,7 +46,7 @@ export async function loadConverter(src) {
       const input = new Map(archive.objects.map((o) => [o.id, o]));
       const bytesOf = (id) => input.get(id)?.bytes || new Uint8Array(0);
       const rc = new Map();
-      const slots = archive.objects.length === BACKUP_IDS_SLOTS.length;   // (seq build: its presets, 9..13, as they are)
+      const slots = input.has(10);               // (seq build: its presets, 9..13 and 40.., as they are)
       const asIs = (id) => slots && id >= 9 && id <= 13;
       x.conv_reset();
       x.conv_source(archive.objects.length < BACKUP_IDS.length ? 1 : 0);
@@ -57,7 +58,7 @@ export async function loadConverter(src) {
       }
       x.conv_fix();
       const objects = [], report = [], writeBack = [];
-      for (const id of slots ? BACKUP_IDS_SLOTS : BACKUP_IDS) {
+      for (const id of slots ? BACKUP_IDS_SLOTS.filter((i) => input.has(i)) : BACKUP_IDS) {
         const was = bytesOf(id);
         let now = was, what = "kept";
         if (id < 32 && !asIs(id)) {
